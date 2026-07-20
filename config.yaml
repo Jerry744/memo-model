@@ -1,0 +1,93 @@
+# ============================================================
+# memo-model-v2 配置文件
+# 训练、评估、部署的统一配置
+# ============================================================
+
+# --- 数据路径 ---
+data:
+  images_dir: "data/raw"
+  annotations_dir: "data/annotations"
+  processed_dir: "data/processed"
+  splits_dir: "data/splits"
+  train_ratio: 0.8
+  val_ratio: 0.1
+  test_ratio: 0.1
+
+# --- 模型架构 ---
+model:
+  # 骨干网络
+  backbone: "mobilenetv3_large"  # 可选: mobilenetv3_large, mobilenetv3_small
+  pretrained: true
+  # UNet 解码器
+  unet_decoder_channels: [256, 128, 64, 32]
+  unet_skip_connections: [1, 2, 3, 4]
+  # Dense 输出头
+  segmentation_output_channels: 1   # 白板分割 mask (1 类)
+  corners_output_channels: 8        # 4 角点 × 2 坐标
+  # Global 输出头（共享 Backbone GAP 特征）
+  presence_hidden_channels: 64      # Presence Head 隐藏层
+  clarity_hidden_channels: 64       # Clarity Head 隐藏层
+  # Segmentation 参数
+  mask_size_ratio: 0.25             # 输出 mask 尺寸 = 输入尺寸 × 此比例
+
+# --- 训练参数 ---
+train:
+  img_size: 256
+  batch_size: 16
+  epochs: 100
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  optimizer: "adam"
+  lr_scheduler: "cosine"
+  lr_warmup_epochs: 5
+  # 损失函数权重
+  loss_weights:
+    segmentation: 1.0       # Dice + BCE 组合
+    corners: 0.5           # 辅助监督
+    presence: 0.3           # 全局二分类
+    clarity: 0.3            # 全局二分类
+  # 门控损失：clarity=blurry 时，不计算 segmentation/corners 损失
+  gated_loss: true
+  # 数据增强
+  augmentation:
+    flip_horizontal: true
+    flip_vertical: true
+    rotation: 15
+    color_jitter: 0.2
+    grayscale_enhancement: true
+    # 模糊增强（合成 blurry 样本给 Clarity Head 训练）
+    synthetic_blur: true
+    blur_probability: 0.15        # 随机对清晰图像施加模糊
+    blur_kernel_range: [3, 15]   # 高斯模糊核大小范围
+    motion_blur_probability: 0.05 # 运动模糊概率
+  # 检查点
+  checkpoint_dir: "models/checkpoints"
+  checkpoint_name: "memo-v2-checkpoint"
+  save_frequency: 5
+  device: "cuda"
+
+# --- 评估参数 ---
+eval:
+  checkpoint: "models/checkpoints/memo-v2-checkpoint_best.pth"
+  batch_size: 32
+  metrics: ["iou", "corner_error", "presence_accuracy", "clarity_accuracy"]
+  visualize_results: true
+  visualization_dir: "evaluation/results"
+
+# --- ONNX 导出 ---
+export:
+  checkpoint: "models/checkpoints/memo-v2-checkpoint_best.pth"
+  output_path: "deployment/models/memo-v2.onnx"
+  input_size: [1, 3, 256, 256]
+  opset_version: 17
+  simplify: true
+  quantize: false
+
+# --- Label Studio ML Backend ---
+label_studio:
+  model_path: "deployment/models/memo-v2.onnx"
+  device: "cpu"
+  clarity_threshold: 0.5        # 低于此值判定为模糊
+  presence_threshold: 0.5        # 低于此值判定为无产品
+  segmentation_threshold: 0.5    # mask 二值化阈值
+  backend_port: 9090

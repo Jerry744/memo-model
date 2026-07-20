@@ -1,0 +1,17 @@
+<View>
+  <Choices name="clarity" toName="image" required="true" choice="single-radio" showInline="true">
+    <Choice value="ready-to-capture" alias="清晰，可按快门"/>
+    <Choice value="blurry-image" alias="模糊，不可按快门"/>
+    <Choice value="no-memo-in-sight" alias="产品不在图片内，不可按快门"/>
+    <Choice value="partial memo" alias="产品不在图片内，不可按快门"/>
+  </Choices>
+    <Header value="白板四边形标注（顺时针↖↗↘↙↖）"/>
+   <Image name="image" value="$image" zoom="true" rotateControl="true"/>
+  <PolygonLabels name="whiteboard" toName="image"
+                 strokeWidth="3" pointSize="small"
+                 opacity="0.7" fillOpacity="0.2">
+    <Label value="whiteboard" background="pink"/>
+  </PolygonLabels>
+
+
+</View>

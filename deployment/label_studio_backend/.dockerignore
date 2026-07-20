@@ -1,0 +1,11 @@
+# Exclude everything
+**
+
+# Include Python application files
+!*.py
+
+# Include requirements files
+!requirements*.txt
+
+# Include script
+!*.sh

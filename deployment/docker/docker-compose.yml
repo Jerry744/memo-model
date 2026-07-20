@@ -1,0 +1,60 @@
+# ============================================================
+# docker-compose.yml for memo-model-v2
+# Label Studio ML Backend with GPU support
+#
+# 使用方式:
+#   cd deployment/docker
+#   # 1. 复制 .env 文件并填写 LABEL_STUDIO_URL / LABEL_STUDIO_API_KEY
+#   # 2. 确保 deployment/models/checkpoint.pth 存在
+#   docker-compose up -d
+# ============================================================
+
+version: "3.8"
+
+services:
+  ml-backend:
+    container_name: memo-v2-backend
+    build:
+      context: ../label_studio_backend
+      dockerfile: ../docker/Dockerfile
+    ports:
+      - "9090:9090"
+    volumes:
+      # 挂载 CornerNet checkpoint
+      - ../models:/app/models:ro
+      # 持久化缓存
+      - ./data/server:/data
+      # 挂载 Label Studio 上传目录 (直接访问图片，避免 HTTP 拉图)
+      - "${LABEL_STUDIO_MEDIA_PATH:-/dev/null}:/data/ls-media"
+    environment:
+      # --- 模型参数 ---
+      - CORNER_CHECKPOINT=/app/models/checkpoint.pth
+      - USE_GRAYSCALE_ENHANCEMENT=true
+      - PRESENCE_THRESHOLD=0.3
+      - CLARITY_THRESHOLD=0.35
+      # --- 服务参数 ---
+      - LOG_LEVEL=DEBUG
+      - WORKERS=1
+      - THREADS=8
+      # --- Label Studio 连接 (必须填实际 IP，不能用 localhost) ---
+      - LABEL_STUDIO_URL=${LABEL_STUDIO_URL:-http://host.docker.internal:8080}
+      - LABEL_STUDIO_API_KEY=${LABEL_STUDIO_API_KEY}
+      # --- 基础认证 (可选) ---
+      - BASIC_AUTH_USER=
+      - BASIC_AUTH_PASS=
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9090/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  ml-backend-data:

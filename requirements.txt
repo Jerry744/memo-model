@@ -1,0 +1,48 @@
+# ============================================================
+# memo-model-v2 Requirements
+# MobileNetV3 + UNet 单模型角点检测
+# ============================================================
+
+# --- 核心深度学习框架 ---
+torch>=2.0.0
+torchvision>=0.15.0
+
+# --- 模型架构依赖 ---
+# timm: 提供 MobileNetV3 预训练权重
+timm>=0.9.0
+# segmentation-models-pytorch: UNet 中间层特征提取
+segmentation-models-pytorch>=0.3.0
+
+# --- 图像处理 ---
+Pillow>=10.0.0
+opencv-python>=4.8.0
+
+# --- 数值计算与可视化 ---
+numpy>=1.24.0
+matplotlib>=3.7.0
+scipy>=1.10.0
+
+# --- 数据标注对接 ---
+# Label Studio SDK（可选，用于直接读取项目数据库）
+label-studio-sdk>=0.0.10
+
+# --- 模型导出与部署 ---
+onnx>=1.14.0
+onnxruntime>=1.16.0
+onnxruntime-gpu>=1.16.0; sys_platform == 'linux'
+
+# --- 训练辅助 ---
+# 进度条
+tqdm>=4.65.0
+# 实验记录（可选）
+tensorboard>=2.13.0
+# 配置文件解析
+pyyaml>=6.0
+
+# --- Docker / 服务部署 ---
+# Flask（Label Studio ML Backend 需要）
+flask>=2.3.0
+gunicorn>=21.0.0; sys_platform != 'win32'
+
+# --- 测试 ---
+pytest>=7.4.0

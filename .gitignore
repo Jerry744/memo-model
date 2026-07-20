@@ -1,0 +1,72 @@
+# ============================================================
+# memo-model-v2 .gitignore
+# ============================================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv
+*.egg-info/
+dist/
+build/
+*.egg
+
+# --- PyTorch 检查点 ---
+models/checkpoints/
+models/*.pth
+models/*.pt
+models/*.ckpt
+**/checkpoint*.pth
+**/checkpoint*.pt
+
+# --- 数据 ---
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/splits/*
+!data/splits/.gitkeep
+*.jpg
+*.jpeg
+*.png
+*.bmp
+
+# --- 标注文件（大文件，不进 git）---
+data/annotations/*.json
+!data/annotations/.gitkeep
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- 实验记录 ---
+runs/
+logs/
+tensorboard_logs/
+
+# --- Docker ---
+deployment/docker/*.pth
+deployment/docker/*.onnx
+
+# --- 临时文件 ---
+*.tmp
+*.log
+dumped_files/
+results_*/
+label-studio-token.txt
+scripts/test_ls_token.py
