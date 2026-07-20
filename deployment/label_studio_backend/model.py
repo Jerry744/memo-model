@@ -312,9 +312,9 @@ class MemoModelV2Backend(LabelStudioMLBase):
         if os.path.exists(self.checkpoint_path):
             state = torch.load(self.checkpoint_path, map_location=device, weights_only=True)
             if isinstance(state, dict) and "model_state_dict" in state:
-                model.load_state_dict(state["model_state_dict"])
+                model.load_state_dict(state["model_state_dict"], strict=False)
             else:
-                model.load_state_dict(state)
+                model.load_state_dict(state, strict=False)
         else:
             logger.warning(f"Checkpoint not found at {self.checkpoint_path}, using untrained model.")
 
@@ -421,10 +421,29 @@ class MemoModelV2Backend(LabelStudioMLBase):
             # 推理
             with torch.no_grad():
                 output = model(tensor)
-            corners = output[0].cpu().tolist()  # [x1,y1,x2,y2,x3,y3,x4,y4]
+            # 兼容新模型(dict)和旧模型(tensor)输出格式
+            if isinstance(output, dict):
+                corners = output["corners"][0].cpu().tolist()
+                orientation_raw = output["orientation"][0].cpu().item()
+                orientation_label = "vertical" if orientation_raw > 0.5 else "horizontal"
+            else:
+                corners = output[0].cpu().tolist()
+                orientation_label = None  # 旧模型无朝向输出
 
             # --- 构建 Label Studio 结果 ---
             ls_results = []
+
+            # 0. Orientation (新模型输出)
+            if orientation_label is not None:
+                ls_results.append({
+                    "id": str(uuid.uuid4())[:8],
+                    "type": "choices",
+                    "from_name": "orientation",
+                    "to_name": to_name,
+                    "value": {
+                        "choices": [orientation_label]
+                    }
+                })
 
             # 1. Choices: clarity 分类
             choices_result = _corners_to_choices_result(

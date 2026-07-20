@@ -24,6 +24,7 @@ model:
   # Dense 输出头
   segmentation_output_channels: 1   # 白板分割 mask (1 类)
   corners_output_channels: 8        # 4 角点 × 2 坐标
+  orientation_output_channels: 1    # 朝向分类 (0=横, 1=纵)
   # Global 输出头（共享 Backbone GAP 特征）
   presence_hidden_channels: 64      # Presence Head 隐藏层
   clarity_hidden_channels: 64       # Clarity Head 隐藏层
@@ -46,6 +47,7 @@ train:
     corners: 0.5           # 辅助监督
     presence: 0.3           # 全局二分类
     clarity: 0.3            # 全局二分类
+    orientation: 0.3        # 朝向分类 (横/纵)
   # 门控损失：clarity=blurry 时，不计算 segmentation/corners 损失
   gated_loss: true
   # 数据增强

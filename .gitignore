@@ -28,6 +28,8 @@ models/*.ckpt
 # --- 数据 ---
 data/raw/*
 !data/raw/.gitkeep
+data/raw_cropped/*
+!data/raw_cropped/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
 data/splits/*

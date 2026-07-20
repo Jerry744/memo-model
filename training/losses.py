@@ -6,6 +6,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from typing import Dict
 
 
 # ============================================================
@@ -70,6 +71,28 @@ class PresenceLoss(nn.Module):
         return self.loss_fn(pred, target)
 
 
+class OrientationLoss(nn.Module):
+    """
+    产品朝向损失函数（横/纵二分类）
+
+    使用 BCEWithLogitsLoss。
+    横 (horizontal) = 0, 纵 (vertical) = 1
+    """
+    def __init__(self):
+        super().__init__()
+        self.loss_fn = nn.BCEWithLogitsLoss()
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            pred: [B, 1] 未经过 sigmoid 的预测
+            target: [B, 1] 目标（0 或 1）
+        Returns:
+            loss: scalar
+        """
+        return self.loss_fn(pred, target)
+
+
 # ============================================================
 # Offset Loss
 # ============================================================
@@ -118,31 +141,35 @@ class MultiTaskLoss(nn.Module):
         heatmap_weight: float = 1.0,
         presence_weight: float = 0.5,
         offset_weight: float = 0.1,
+        orientation_weight: float = 0.3,
         uncertainty_weighting: bool = False
     ):
         super().__init__()
         self.heatmap_weight = heatmap_weight
         self.presence_weight = presence_weight
         self.offset_weight = offset_weight
+        self.orientation_weight = orientation_weight
         self.uncertainty_weighting = uncertainty_weighting
-        
+
         # 不确定性加权：学习 log variance 参数
         if uncertainty_weighting:
             self.log_var_heatmap = nn.Parameter(torch.zeros(1))
             self.log_var_presence = nn.Parameter(torch.zeros(1))
             self.log_var_offset = nn.Parameter(torch.zeros(1))
-        
+            self.log_var_orientation = nn.Parameter(torch.zeros(1))
+
         # 损失函数
         self.heatmap_loss_fn = HeatmapLoss(loss_type="mse")
         self.presence_loss_fn = PresenceLoss()
         self.offset_loss_fn = OffsetLoss()
+        self.orientation_loss_fn = OrientationLoss()
     
-    def forward(self, outputs: Dict[str, torch.Tensor], 
+    def forward(self, outputs: Dict[str, torch.Tensor],
                 targets: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         """
         Args:
-            outputs: 模型输出 {"heatmap", "presence", "offset"}
-            targets: 目标 {"heatmap", "presence", "corners"}
+            outputs: 模型输出 {"heatmap", "presence", "offset", "orientation"}
+            targets: 目标 {"heatmap", "presence", "corners", "orientation"}
         Returns:
             dict 包含 total_loss 和各分项 loss
         """
@@ -150,29 +177,39 @@ class MultiTaskLoss(nn.Module):
         heatmap_loss = self.heatmap_loss_fn(outputs["heatmap"], targets["heatmap"])
         presence_loss = self.presence_loss_fn(outputs["presence"], targets["presence"])
         offset_loss = self.offset_loss_fn(
-            outputs["offset"], 
+            outputs["offset"],
             targets["corners"],  # TODO: 需要转换为 offset 目标
             targets["presence"]
         )
-        
+
+        # 朝向损失（可选，targets 中有 orientation 时才计算）
+        orientation_loss = torch.tensor(0.0, device=heatmap_loss.device)
+        if "orientation" in targets and "orientation" in outputs:
+            orientation_loss = self.orientation_loss_fn(
+                outputs["orientation"], targets["orientation"]
+            )
+
         # 加权
         if self.uncertainty_weighting:
             # Uncertainty Weighting (Kendall et al., 2018)
             heatmap_loss = torch.exp(-self.log_var_heatmap) * heatmap_loss + self.log_var_heatmap
             presence_loss = torch.exp(-self.log_var_presence) * presence_loss + self.log_var_presence
             offset_loss = torch.exp(-self.log_var_offset) * offset_loss + self.log_var_offset
+            orientation_loss = torch.exp(-self.log_var_orientation) * orientation_loss + self.log_var_orientation
         else:
             heatmap_loss *= self.heatmap_weight
             presence_loss *= self.presence_weight
             offset_loss *= self.offset_weight
-        
-        total_loss = heatmap_loss + presence_loss + offset_loss
-        
+            orientation_loss *= self.orientation_weight
+
+        total_loss = heatmap_loss + presence_loss + offset_loss + orientation_loss
+
         return {
             "total_loss": total_loss,
             "heatmap_loss": heatmap_loss.detach(),
             "presence_loss": presence_loss.detach(),
-            "offset_loss": offset_loss.detach()
+            "offset_loss": offset_loss.detach(),
+            "orientation_loss": orientation_loss.detach()
         }
 
 
