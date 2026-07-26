@@ -2,7 +2,8 @@
 train_coarse.py — 粗模型 (CornerNet) 训练脚本
 
 使用裁剪+旋转增强后的正方形数据集训练。
-输出: 角点回归 (8-dim) + 朝向分类 (横/纵, 1-dim)
+输出: 角点回归 (8-dim)
+支持 --corner-only 模式: 仅训练角点，不含朝向分类。
 """
 
 import os
@@ -37,17 +38,20 @@ class CoarseDataset(Dataset):
 
     def __init__(self, images_dir: str, annotations_path: str,
                  img_size: int = 256, augment: bool = False,
-                 grayscale_enhance: bool = True):
+                 grayscale_enhance: bool = True,
+                 corner_only: bool = False):
         super().__init__()
         self.images_dir = images_dir
         self.img_size = img_size
         self.augment = augment
         self.grayscale_enhance = grayscale_enhance
+        self.corner_only = corner_only
 
         with open(annotations_path, "r", encoding="utf-8") as f:
             self.annotations = json.load(f)
 
-        print(f"[CoarseDataset] Loaded {len(self.annotations)} samples from {annotations_path}")
+        print(f"[CoarseDataset] Loaded {len(self.annotations)} samples from {annotations_path}"
+              f" (corner_only={corner_only})")
 
     def __len__(self) -> int:
         return len(self.annotations)
@@ -82,18 +86,20 @@ class CoarseDataset(Dataset):
             corners[i * 2 + 1] = kp["y"] / 100.0
         corners_tensor = torch.tensor(corners, dtype=torch.float32)
 
-        # 朝向标签
-        orientation = float(ann.get("orientation", 0))
-        orientation_tensor = torch.tensor([orientation], dtype=torch.float32)
-
-        return {
+        result = {
             "image": img_tensor,
             "corners": corners_tensor,
-            "orientation": orientation_tensor,
         }
 
+        # 朝向标签（仅在非 corner_only 模式下返回）
+        if not self.corner_only:
+            orientation = float(ann.get("orientation", 0))
+            result["orientation"] = torch.tensor([orientation], dtype=torch.float32)
+
+        return result
+
     def _apply_augmentation(self, image: Image.Image) -> Image.Image:
-        """轻量在线增强: 颜色抖动 + 小角度旋转 + 随机模糊"""
+        """轻量在线增强: 颜色抖动 + 随机模糊"""
         import random
 
         # 颜色抖动
@@ -113,9 +119,8 @@ class CoarseDataset(Dataset):
 # ============================================================
 # 训练循环
 # ============================================================
-def train_one_epoch(model, loader, criterion, optimizer, device):
+def train_one_epoch(model, loader, optimizer, device, corner_only=False):
     model.train()
-    total_loss = 0.0
     total_corner_loss = 0.0
     total_ori_loss = 0.0
     n_batches = 0
@@ -123,37 +128,38 @@ def train_one_epoch(model, loader, criterion, optimizer, device):
     for batch in tqdm(loader, desc="  Train", leave=False):
         images = batch["image"].to(device)
         corners_gt = batch["corners"].to(device)
-        ori_gt = batch["orientation"].to(device)
 
         outputs = model(images)
         corners_pred = outputs["corners"]
-        ori_pred = outputs["orientation"]
 
         # 角点回归损失 (L1)
         corner_loss = nn.functional.l1_loss(corners_pred, corners_gt)
+        loss = corner_loss
+
         # 朝向分类损失 (BCE)
-        ori_loss = nn.functional.binary_cross_entropy(ori_pred, ori_gt)
-        # 总损失
-        loss = corner_loss + 0.3 * ori_loss
+        ori_loss_val = 0.0
+        if not corner_only and "orientation" in outputs:
+            ori_gt = batch["orientation"].to(device)
+            ori_loss = nn.functional.binary_cross_entropy(outputs["orientation"], ori_gt)
+            loss = corner_loss + 0.3 * ori_loss
+            ori_loss_val = ori_loss.item()
 
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
 
-        total_loss += loss.item()
         total_corner_loss += corner_loss.item()
-        total_ori_loss += ori_loss.item()
+        total_ori_loss += ori_loss_val
         n_batches += 1
 
     return {
-        "loss": total_loss / n_batches,
         "corner_loss": total_corner_loss / n_batches,
         "ori_loss": total_ori_loss / n_batches,
     }
 
 
 @torch.no_grad()
-def evaluate(model, loader, device):
+def evaluate(model, loader, device, corner_only=False):
     model.eval()
     total_corner_err = 0.0
     total_ori_correct = 0
@@ -163,27 +169,29 @@ def evaluate(model, loader, device):
     for batch in tqdm(loader, desc="  Eval ", leave=False):
         images = batch["image"].to(device)
         corners_gt = batch["corners"].to(device)
-        ori_gt = batch["orientation"].to(device)
 
         outputs = model(images)
         corners_pred = outputs["corners"]
-        ori_pred = outputs["orientation"]
 
         # 角点平均像素误差 (在 img_size=256 的尺度上)
         corner_err = (corners_pred - corners_gt).abs().mean() * 256.0
         total_corner_err += corner_err.item()
 
         # 朝向准确率
-        ori_pred_label = (ori_pred > 0.5).float()
-        total_ori_correct += (ori_pred_label == ori_gt).float().sum().item()
-        total_ori_count += ori_gt.numel()
+        if not corner_only and "orientation" in outputs:
+            ori_gt = batch["orientation"].to(device)
+            ori_pred_label = (outputs["orientation"] > 0.5).float()
+            total_ori_correct += (ori_pred_label == ori_gt).float().sum().item()
+            total_ori_count += ori_gt.numel()
 
         n_batches += 1
 
-    return {
+    result = {
         "corner_pixel_error": total_corner_err / n_batches,
-        "orientation_accuracy": total_ori_correct / total_ori_count if total_ori_count > 0 else 0.0,
     }
+    if total_ori_count > 0:
+        result["orientation_accuracy"] = total_ori_correct / total_ori_count
+    return result
 
 
 # ============================================================
@@ -197,6 +205,8 @@ def main():
     parser.add_argument("--img-size", type=int, default=256)
     parser.add_argument("--no-augment", action="store_true", help="Disable augmentation")
     parser.add_argument("--checkpoint-dir", type=str, default="models/checkpoints")
+    parser.add_argument("--corner-only", action="store_true",
+                        help="Train corner-only (no orientation head), use horizontal-only splits")
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent.parent
@@ -209,14 +219,21 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
+    # 选择 split 文件
+    suffix = "_h" if args.corner_only else ""
+    print(f"Mode: {'corner-only (horizontal)' if args.corner_only else 'corner + orientation (all)'}")
+    print(f"Splits: {splits_dir / f'train{suffix}.json'}")
+
     # Dataset
     train_ds = CoarseDataset(
-        str(images_dir), str(splits_dir / "train.json"),
+        str(images_dir), str(splits_dir / f"train{suffix}.json"),
         img_size=args.img_size, augment=not args.no_augment,
+        corner_only=args.corner_only,
     )
     val_ds = CoarseDataset(
-        str(images_dir), str(splits_dir / "val.json"),
+        str(images_dir), str(splits_dir / f"val{suffix}.json"),
         img_size=args.img_size, augment=False,
+        corner_only=args.corner_only,
     )
 
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,
@@ -225,7 +242,10 @@ def main():
                             num_workers=2, pin_memory=True)
 
     # Model
-    model = CornerNet(num_outputs=8, pretrained=True, legacy_mode=False)
+    if args.corner_only:
+        model = CornerNet(num_outputs=8, num_orientations=0, pretrained=True, legacy_mode=False)
+    else:
+        model = CornerNet(num_outputs=8, pretrained=True, legacy_mode=False)
     model.to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {n_params:,}")
@@ -240,14 +260,18 @@ def main():
     for epoch in range(1, args.epochs + 1):
         print(f"\nEpoch {epoch}/{args.epochs}")
 
-        train_metrics = train_one_epoch(model, train_loader, None, optimizer, device)
-        val_metrics = evaluate(model, val_loader, device)
+        train_metrics = train_one_epoch(model, train_loader, optimizer, device,
+                                        corner_only=args.corner_only)
+        val_metrics = evaluate(model, val_loader, device, corner_only=args.corner_only)
         scheduler.step()
 
-        print(f"  Train Loss: {train_metrics['loss']:.4f} "
-              f"(corner={train_metrics['corner_loss']:.4f}, ori={train_metrics['ori_loss']:.4f})")
+        print(f"  Train Loss: corner={train_metrics['corner_loss']:.4f}", end="")
+        if train_metrics['ori_loss'] > 0:
+            print(f", ori={train_metrics['ori_loss']:.4f}", end="")
+        print()
         print(f"  Val Corner Error: {val_metrics['corner_pixel_error']:.2f} px")
-        print(f"  Val Orientation Accuracy: {val_metrics['orientation_accuracy']:.4f}")
+        if "orientation_accuracy" in val_metrics:
+            print(f"  Val Orientation Accuracy: {val_metrics['orientation_accuracy']:.4f}")
         print(f"  LR: {optimizer.param_groups[0]['lr']:.6f}")
 
         # Save checkpoint
@@ -257,6 +281,7 @@ def main():
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "val_metrics": val_metrics,
+            "corner_only": args.corner_only,
         }, ckpt_path)
         print(f"  Saved: {ckpt_path}")
 
