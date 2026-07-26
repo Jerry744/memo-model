@@ -3,11 +3,20 @@ train_coarse.py — 粗模型 (CornerNet) 训练脚本
 
 使用裁剪+旋转增强后的正方形数据集训练。
 输出: 角点回归 (8-dim)
-支持 --corner-only 模式: 仅训练角点，不含朝向分类。
+
+训练策略复刻 cnn-memo v1.0:
+- ReduceLROnPlateau (监控 val_loss, patience=5)
+- 最多 50 epochs，best model 基于 val_loss 保存
+- MSE loss (归一化坐标)
+- P95 tail loss 监控
+- Dataset 缓存到 .pt 文件，避免每 epoch 重复读盘
+- --corner-only 模式: 仅训练角点，不含朝向分类
 """
 
 import os
 import json
+import time
+import hashlib
 import argparse
 from pathlib import Path
 
@@ -15,8 +24,8 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 from PIL import Image, ImageEnhance, ImageOps
-from torchvision import transforms
 import numpy as np
 from tqdm import tqdm
 
@@ -26,20 +35,21 @@ from deployment.label_studio_backend.corner_net import CornerNet
 
 
 # ============================================================
-# 数据集
+# 数据集 — 支持内存缓存 + 磁盘 .pt 缓存
 # ============================================================
 class CoarseDataset(Dataset):
     """
     粗模型训练数据集。
 
-    加载裁剪后的正方形图片 + 标注 (角点 + 朝向)。
-    支持灰度增强和随机数据增强。
+    首次运行: 从磁盘读取图片 + 预处理 → 缓存为 .pt 文件。
+    后续运行: 直接加载 .pt 文件，零磁盘 IO。
     """
 
     def __init__(self, images_dir: str, annotations_path: str,
                  img_size: int = 256, augment: bool = False,
                  grayscale_enhance: bool = True,
-                 corner_only: bool = False):
+                 corner_only: bool = False,
+                 cache_dir: str = None):
         super().__init__()
         self.images_dir = images_dir
         self.img_size = img_size
@@ -50,148 +60,182 @@ class CoarseDataset(Dataset):
         with open(annotations_path, "r", encoding="utf-8") as f:
             self.annotations = json.load(f)
 
-        print(f"[CoarseDataset] Loaded {len(self.annotations)} samples from {annotations_path}"
-              f" (corner_only={corner_only})")
+        # 生成缓存文件名（基于参数哈希）
+        cache_key = f"{annotations_path}_{img_size}_{grayscale_enhance}_{corner_only}"
+        cache_hash = hashlib.md5(cache_key.encode()).hexdigest()[:8]
+        if cache_dir is None:
+            cache_dir = str(Path(annotations_path).parent)
+        self.cache_path = os.path.join(cache_dir, f"cache_{cache_hash}.pt")
+
+        # 尝试从缓存加载
+        if os.path.exists(self.cache_path):
+            print(f"[CoarseDataset] Loading cache: {self.cache_path}")
+            cached = torch.load(self.cache_path, weights_only=True)
+            self.images = cached["images"]
+            self.corners_list = cached["corners"]
+            self.orientations = cached.get("orientations", None)
+            print(f"[CoarseDataset] Cached: {len(self.images)} samples")
+        else:
+            print(f"[CoarseDataset] Building cache from {len(self.annotations)} samples...")
+            self.images, self.corners_list, self.orientations = self._build_cache()
+            # 保存缓存
+            cache_data = {
+                "images": self.images,
+                "corners": self.corners_list,
+                "orientations": self.orientations,
+            }
+            torch.save(cache_data, self.cache_path)
+            print(f"[CoarseDataset] Cache saved: {self.cache_path}")
+
+    def _build_cache(self):
+        """预处理所有图片，存为 CPU tensors"""
+        images = []
+        corners_list = []
+        orientations = [] if not self.corner_only else None
+
+        for ann in tqdm(self.annotations, desc="  Caching", leave=True):
+            # 加载图片
+            img_path = os.path.join(self.images_dir, os.path.basename(ann["img"]))
+            image = Image.open(img_path).convert("RGB")
+            image = ImageOps.exif_transpose(image)
+
+            # 灰度增强（与部署一致）
+            if self.grayscale_enhance:
+                image = image.convert("L").convert("RGB")
+                image = ImageEnhance.Contrast(image).enhance(1.3)
+
+            # 缩放 + tensor
+            image = image.resize((self.img_size, self.img_size), Image.BILINEAR)
+            img_np = np.array(image).astype(np.float32) / 255.0
+            img_np = img_np.transpose(2, 0, 1)  # (C,H,W)
+            images.append(torch.from_numpy(img_np))
+
+            # 角点坐标: 百分比 -> [0,1]
+            corners = [0.0] * 8
+            for i, kp in enumerate(ann["kp-1"][:4]):
+                corners[i * 2] = kp["x"] / 100.0
+                corners[i * 2 + 1] = kp["y"] / 100.0
+            corners_list.append(torch.tensor(corners, dtype=torch.float32))
+
+            # 朝向标签
+            if not self.corner_only:
+                orientations.append(float(ann.get("orientation", 0)))
+
+        # Stack 为连续 tensor（pin_memory 会更快）
+        images_tensor = torch.stack(images).contiguous()
+        corners_tensor = torch.stack(corners_list).contiguous()
+        ori_tensor = None
+        if orientations is not None:
+            ori_tensor = torch.tensor(orientations, dtype=torch.float32).contiguous()
+
+        print(f"[CoarseDataset] Built cache: images={images_tensor.shape}, corners={corners_tensor.shape}")
+        return images_tensor, corners_tensor, ori_tensor
 
     def __len__(self) -> int:
-        return len(self.annotations)
+        return len(self.images)
 
     def __getitem__(self, idx: int) -> dict:
-        ann = self.annotations[idx]
+        image = self.images[idx]
+        corners = self.corners_list[idx]
 
-        # 加载图片
-        img_path = os.path.join(self.images_dir, os.path.basename(ann["img"]))
-        image = Image.open(img_path).convert("RGB")
-        image = ImageOps.exif_transpose(image)
-
-        # 灰度增强（与部署一致）
-        if self.grayscale_enhance:
-            image = image.convert("L").convert("RGB")
-            image = ImageEnhance.Contrast(image).enhance(1.3)
-
-        # 数据增强
+        # 在线增强（仅 train 模式，在 tensor 上操作）
         if self.augment:
-            image = self._apply_augmentation(image)
+            image = self._augment_tensor(image)
 
-        # 缩放 + tensor
-        image = image.resize((self.img_size, self.img_size), Image.BILINEAR)
-        img_np = np.array(image).astype(np.float32) / 255.0
-        img_np = img_np.transpose(2, 0, 1)  # (H,W,C) -> (C,H,W)
-        img_tensor = torch.from_numpy(img_np)
+        result = {"image": image, "corners": corners}
 
-        # 角点坐标: 百分比 -> [0,1]
-        corners = [0.0] * 8
-        for i, kp in enumerate(ann["kp-1"][:4]):
-            corners[i * 2] = kp["x"] / 100.0
-            corners[i * 2 + 1] = kp["y"] / 100.0
-        corners_tensor = torch.tensor(corners, dtype=torch.float32)
-
-        result = {
-            "image": img_tensor,
-            "corners": corners_tensor,
-        }
-
-        # 朝向标签（仅在非 corner_only 模式下返回）
-        if not self.corner_only:
-            orientation = float(ann.get("orientation", 0))
-            result["orientation"] = torch.tensor([orientation], dtype=torch.float32)
+        if self.orientations is not None:
+            result["orientation"] = self.orientations[idx:idx+1]  # 保持 [1] shape
 
         return result
 
-    def _apply_augmentation(self, image: Image.Image) -> Image.Image:
-        """轻量在线增强: 颜色抖动 + 随机模糊"""
+    def _augment_tensor(self, img: torch.Tensor) -> torch.Tensor:
+        """在 tensor 上做轻量在线增强（避免 PIL 开销）"""
         import random
 
-        # 颜色抖动
+        # 亮度/对比度抖动
         if random.random() < 0.5:
-            image = ImageEnhance.Brightness(image).enhance(random.uniform(0.8, 1.2))
-            image = ImageEnhance.Contrast(image).enhance(random.uniform(0.8, 1.2))
+            brightness = random.uniform(0.8, 1.2)
+            contrast = random.uniform(0.8, 1.2)
+            mean = img.mean()
+            img = (img - mean) * contrast + mean * brightness
+            img = img.clamp(0, 1)
 
-        # 高斯模糊
+        # 随机高斯噪声
         if random.random() < 0.15:
-            from PIL import ImageFilter
-            k = random.choice([3, 5])
-            image = image.filter(ImageFilter.GaussianBlur(radius=k))
+            noise = torch.randn_like(img) * 0.02
+            img = (img + noise).clamp(0, 1)
 
-        return image
+        return img
 
 
 # ============================================================
 # 训练循环
 # ============================================================
-def train_one_epoch(model, loader, optimizer, device, corner_only=False):
+def train_one_epoch(model, loader, criterion, optimizer, device, corner_only=False):
     model.train()
-    total_corner_loss = 0.0
-    total_ori_loss = 0.0
-    n_batches = 0
+    running_loss = 0.0
+    num_batches = 0
 
-    for batch in tqdm(loader, desc="  Train", leave=False):
-        images = batch["image"].to(device)
-        corners_gt = batch["corners"].to(device)
+    for batch in loader:
+        images = batch["image"].to(device, non_blocking=True)
+        corners_gt = batch["corners"].to(device, non_blocking=True)
 
+        optimizer.zero_grad()
         outputs = model(images)
         corners_pred = outputs["corners"]
 
-        # 角点回归损失 (L1)
-        corner_loss = nn.functional.l1_loss(corners_pred, corners_gt)
+        # 角点回归损失
+        corner_loss = criterion(corners_pred, corners_gt)
         loss = corner_loss
 
         # 朝向分类损失 (BCE)
-        ori_loss_val = 0.0
-        if not corner_only and "orientation" in outputs:
-            ori_gt = batch["orientation"].to(device)
+        if not corner_only and "orientation" in outputs and outputs["orientation"].numel() > 0:
+            ori_gt = batch["orientation"].to(device, non_blocking=True)
             ori_loss = nn.functional.binary_cross_entropy(outputs["orientation"], ori_gt)
             loss = corner_loss + 0.3 * ori_loss
-            ori_loss_val = ori_loss.item()
 
-        optimizer.zero_grad()
         loss.backward()
         optimizer.step()
 
-        total_corner_loss += corner_loss.item()
-        total_ori_loss += ori_loss_val
-        n_batches += 1
+        running_loss += loss.item()
+        num_batches += 1
 
-    return {
-        "corner_loss": total_corner_loss / n_batches,
-        "ori_loss": total_ori_loss / n_batches,
-    }
+    return running_loss / num_batches if num_batches > 0 else 0.0
 
 
 @torch.no_grad()
-def evaluate(model, loader, device, corner_only=False):
+def validate(model, loader, criterion, device, corner_only=False):
     model.eval()
-    total_corner_err = 0.0
-    total_ori_correct = 0
-    total_ori_count = 0
-    n_batches = 0
+    running_loss = 0.0
+    num_batches = 0
+    all_per_sample_loss = []
 
-    for batch in tqdm(loader, desc="  Eval ", leave=False):
-        images = batch["image"].to(device)
-        corners_gt = batch["corners"].to(device)
+    for batch in loader:
+        images = batch["image"].to(device, non_blocking=True)
+        corners_gt = batch["corners"].to(device, non_blocking=True)
 
         outputs = model(images)
         corners_pred = outputs["corners"]
 
-        # 角点平均像素误差 (在 img_size=256 的尺度上)
-        corner_err = (corners_pred - corners_gt).abs().mean() * 256.0
-        total_corner_err += corner_err.item()
+        loss = criterion(corners_pred, corners_gt)
+        running_loss += loss.item()
+        num_batches += 1
 
-        # 朝向准确率
-        if not corner_only and "orientation" in outputs:
-            ori_gt = batch["orientation"].to(device)
-            ori_pred_label = (outputs["orientation"] > 0.5).float()
-            total_ori_correct += (ori_pred_label == ori_gt).float().sum().item()
-            total_ori_count += ori_gt.numel()
+        per_sample_mse = ((corners_pred - corners_gt) ** 2).mean(dim=1)
+        all_per_sample_loss.append(per_sample_mse.cpu())
 
-        n_batches += 1
+    avg_loss = running_loss / num_batches if num_batches > 0 else 0.0
 
-    result = {
-        "corner_pixel_error": total_corner_err / n_batches,
-    }
-    if total_ori_count > 0:
-        result["orientation_accuracy"] = total_ori_correct / total_ori_count
-    return result
+    if all_per_sample_loss:
+        all_errors = torch.cat(all_per_sample_loss, dim=0)
+        p95_loss = torch.quantile(all_errors, 0.95).item()
+        avg_corner_pixel_err = torch.sqrt(all_errors).mean().item() * 256.0
+    else:
+        p95_loss = 0.0
+        avg_corner_pixel_err = 0.0
+
+    return avg_loss, p95_loss, avg_corner_pixel_err
 
 
 # ============================================================
@@ -199,14 +243,21 @@ def evaluate(model, loader, device, corner_only=False):
 # ============================================================
 def main():
     parser = argparse.ArgumentParser(description="Train coarse CornerNet model")
-    parser.add_argument("--epochs", type=int, default=1, help="Number of epochs")
-    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--epochs", type=int, default=50, help="Number of epochs")
+    parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--lr-factor", type=float, default=0.5,
+                        help="LR decay factor on plateau")
+    parser.add_argument("--lr-patience", type=int, default=5,
+                        help="Epochs to wait before reducing LR")
+    parser.add_argument("--lr-min", type=float, default=1e-6)
     parser.add_argument("--img-size", type=int, default=256)
     parser.add_argument("--no-augment", action="store_true", help="Disable augmentation")
     parser.add_argument("--checkpoint-dir", type=str, default="models/checkpoints")
     parser.add_argument("--corner-only", action="store_true",
                         help="Train corner-only (no orientation head), use horizontal-only splits")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="Disable dataset .pt cache (rebuild from disk)")
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent.parent
@@ -217,29 +268,34 @@ def main():
 
     # Device
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}")
+    print(f"Device: {device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'})")
 
     # 选择 split 文件
     suffix = "_h" if args.corner_only else ""
-    print(f"Mode: {'corner-only (horizontal)' if args.corner_only else 'corner + orientation (all)'}")
-    print(f"Splits: {splits_dir / f'train{suffix}.json'}")
+    mode_str = "corner-only (horizontal)" if args.corner_only else "corner + orientation (all)"
+    print(f"Mode: {mode_str}")
 
-    # Dataset
+    # Dataset（带 .pt 缓存）
+    cache_dir = str(splits_dir)
     train_ds = CoarseDataset(
         str(images_dir), str(splits_dir / f"train{suffix}.json"),
         img_size=args.img_size, augment=not args.no_augment,
         corner_only=args.corner_only,
+        cache_dir=None if args.no_cache else cache_dir,
     )
     val_ds = CoarseDataset(
         str(images_dir), str(splits_dir / f"val{suffix}.json"),
         img_size=args.img_size, augment=False,
         corner_only=args.corner_only,
+        cache_dir=None if args.no_cache else cache_dir,
     )
 
+    # DataLoader — num_workers=0 因为数据已在内存，无需多进程 IO
+    # pin_memory=True 让 CPU→GPU 传输更快
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,
-                              num_workers=4, pin_memory=True, drop_last=True)
+                              num_workers=0, pin_memory=True, drop_last=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False,
-                            num_workers=2, pin_memory=True)
+                            num_workers=0, pin_memory=True)
 
     # Model
     if args.corner_only:
@@ -250,48 +306,63 @@ def main():
     n_params = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {n_params:,}")
 
+    # Loss function — MSE (consistent with cnn-memo v1.0)
+    criterion = nn.MSELoss()
+
     # Optimizer
     optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-4)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
+
+    # Learning rate scheduler — ReduceLROnPlateau
+    scheduler = ReduceLROnPlateau(
+        optimizer,
+        mode='min',
+        factor=args.lr_factor,
+        patience=args.lr_patience,
+        min_lr=args.lr_min,
+    )
+    print(f"LR scheduler: ReduceLROnPlateau(factor={args.lr_factor}, patience={args.lr_patience}, min_lr={args.lr_min})")
+    print(f"Max epochs: {args.epochs}, Batch size: {args.batch_size}, LR: {args.lr}")
 
     # Training
-    best_val_error = float("inf")
+    best_val_loss = float("inf")
+    total_start = time.time()
 
     for epoch in range(1, args.epochs + 1):
         print(f"\nEpoch {epoch}/{args.epochs}")
+        epoch_start = time.time()
 
-        train_metrics = train_one_epoch(model, train_loader, optimizer, device,
-                                        corner_only=args.corner_only)
-        val_metrics = evaluate(model, val_loader, device, corner_only=args.corner_only)
-        scheduler.step()
+        train_loss = train_one_epoch(model, train_loader, criterion, optimizer, device,
+                                     corner_only=args.corner_only)
+        val_loss, val_p95, val_pixel_err = validate(model, val_loader, criterion, device,
+                                                     corner_only=args.corner_only)
 
-        print(f"  Train Loss: corner={train_metrics['corner_loss']:.4f}", end="")
-        if train_metrics['ori_loss'] > 0:
-            print(f", ori={train_metrics['ori_loss']:.4f}", end="")
-        print()
-        print(f"  Val Corner Error: {val_metrics['corner_pixel_error']:.2f} px")
-        if "orientation_accuracy" in val_metrics:
-            print(f"  Val Orientation Accuracy: {val_metrics['orientation_accuracy']:.4f}")
-        print(f"  LR: {optimizer.param_groups[0]['lr']:.6f}")
+        current_lr = optimizer.param_groups[0]['lr']
+        epoch_time = time.time() - epoch_start
 
-        # Save checkpoint
-        ckpt_path = checkpoint_dir / f"coarse_epoch{epoch:03d}.pth"
-        torch.save({
-            "epoch": epoch,
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "val_metrics": val_metrics,
-            "corner_only": args.corner_only,
-        }, ckpt_path)
-        print(f"  Saved: {ckpt_path}")
+        print(f"  Train Loss: {train_loss:.6f}")
+        print(f"  Val Loss: {val_loss:.6f}  Val P95: {val_p95:.6f}")
+        print(f"  Val Corner Error: {val_pixel_err:.2f} px")
+        print(f"  LR: {current_lr:.6e}")
+        print(f"  Epoch time: {epoch_time:.1f}s")
 
-        if val_metrics["corner_pixel_error"] < best_val_error:
-            best_val_error = val_metrics["corner_pixel_error"]
+        # Save best model based on val_loss
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
             best_path = checkpoint_dir / "coarse_best.pth"
             torch.save(model.state_dict(), best_path)
-            print(f"  Best model saved: {best_path}")
+            print(f"  ★ Best model saved (val_loss={best_val_loss:.6f})")
+        else:
+            print(f"  No improvement (best val_loss={best_val_loss:.6f})")
 
-    print(f"\nTraining complete. Best val corner error: {best_val_error:.2f} px")
+        # Step scheduler (monitor val_loss)
+        scheduler.step(val_loss)
+
+    total_time = time.time() - total_start
+    print(f"\n{'='*60}")
+    print(f"Training complete!")
+    print(f"Best val loss: {best_val_loss:.6f}")
+    print(f"Total time: {total_time:.0f}s ({total_time/60:.1f} min)")
+    print(f"Checkpoint: {checkpoint_dir / 'coarse_best.pth'}")
 
 
 if __name__ == "__main__":
