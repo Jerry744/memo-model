@@ -271,8 +271,8 @@ def main():
     print(f"Device: {device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'})")
 
     # 选择 split 文件
-    suffix = "_h" if args.corner_only else ""
-    mode_str = "corner-only (horizontal)" if args.corner_only else "corner + orientation (all)"
+    suffix = ""  # 使用完整数据集（含横竖）
+    mode_str = "corner-only (all data)" if args.corner_only else "corner + orientation (all)"
     print(f"Mode: {mode_str}")
 
     # Dataset（带 .pt 缓存）

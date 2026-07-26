@@ -28,7 +28,7 @@ def main():
     model.load_state_dict(state, strict=False)
     model.eval().to(device)
 
-    suffix = "_h" if args.corner_only else ""
+    suffix = ""  # 使用完整测试集（含横竖）
     with open(project_root / "data" / "splits" / f"test{suffix}.json", encoding="utf-8") as f:
         test_data = json.load(f)
 

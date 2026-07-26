@@ -106,8 +106,7 @@ def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False):
     print(f"[Evaluate] Loaded checkpoint: {checkpoint_path}")
 
     # --- 数据集 ---
-    suffix = "_h" if corner_only else ""
-    test_json = project_root / "data" / "splits" / f"test{suffix}.json"
+    test_json = project_root / "data" / "splits" / "test.json"
     images_dir = project_root / "data" / "raw_cropped"
 
     with open(test_json, encoding="utf-8") as f:
