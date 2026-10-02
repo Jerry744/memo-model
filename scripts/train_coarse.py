@@ -172,7 +172,8 @@ class CoarseDataset(Dataset):
 # ============================================================
 # 训练循环
 # ============================================================
-def train_one_epoch(model, loader, criterion, optimizer, device, corner_only=False):
+def train_one_epoch(model, loader, criterion, optimizer, device, corner_only=False,
+                    scaler=None, amp_dtype=None):
     model.train()
     running_loss = 0.0
     num_batches = 0
@@ -181,22 +182,24 @@ def train_one_epoch(model, loader, criterion, optimizer, device, corner_only=Fal
         images = batch["image"].to(device, non_blocking=True)
         corners_gt = batch["corners"].to(device, non_blocking=True)
 
-        optimizer.zero_grad()
-        outputs = model(images)
-        corners_pred = outputs["corners"]
+        optimizer.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
+            outputs = model(images)
+            corners_pred = outputs["corners"]
 
-        # 角点回归损失
-        corner_loss = criterion(corners_pred, corners_gt)
-        loss = corner_loss
+            # loss 以 fp32 计算 — 回归量级小 (~1e-3), 低精度会损失角点精度
+            corner_loss = criterion(corners_pred.float(), corners_gt)
+            loss = corner_loss
 
-        # 朝向分类损失 (BCE)
-        if not corner_only and "orientation" in outputs and outputs["orientation"].numel() > 0:
-            ori_gt = batch["orientation"].to(device, non_blocking=True)
-            ori_loss = nn.functional.binary_cross_entropy(outputs["orientation"], ori_gt)
-            loss = corner_loss + 0.3 * ori_loss
+            # 朝向分类损失 (BCE)
+            if not corner_only and "orientation" in outputs and outputs["orientation"].numel() > 0:
+                ori_gt = batch["orientation"].to(device, non_blocking=True)
+                ori_loss = nn.functional.binary_cross_entropy(outputs["orientation"].float(), ori_gt)
+                loss = corner_loss + 0.3 * ori_loss
 
-        loss.backward()
-        optimizer.step()
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
 
         running_loss += loss.item()
         num_batches += 1
@@ -205,7 +208,7 @@ def train_one_epoch(model, loader, criterion, optimizer, device, corner_only=Fal
 
 
 @torch.no_grad()
-def validate(model, loader, criterion, device, corner_only=False):
+def validate(model, loader, criterion, device, corner_only=False, amp_dtype=None):
     model.eval()
     running_loss = 0.0
     num_batches = 0
@@ -215,8 +218,9 @@ def validate(model, loader, criterion, device, corner_only=False):
         images = batch["image"].to(device, non_blocking=True)
         corners_gt = batch["corners"].to(device, non_blocking=True)
 
-        outputs = model(images)
-        corners_pred = outputs["corners"]
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
+            outputs = model(images)
+            corners_pred = outputs["corners"].float()
 
         loss = criterion(corners_pred, corners_gt)
         running_loss += loss.item()
@@ -260,6 +264,8 @@ def main():
                         help="Disable dataset .pt cache (rebuild from disk)")
     parser.add_argument("--dataset", choices=["letterbox", "cropped"], default="letterbox",
                         help="letterbox=全图letterbox新数据集, cropped=旧正方形裁剪数据集")
+    parser.add_argument("--amp-dtype", choices=["bf16", "fp16", "off"], default="bf16",
+                        help="混合精度 dtype (off=纯 fp32)")
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent.parent
@@ -276,6 +282,10 @@ def main():
     # Device
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'})")
+
+    # GPU 效率开关: 卷积算法自动调优 (固定输入尺寸下全程复用) + TF32 矩阵乘
+    torch.backends.cudnn.benchmark = True
+    torch.backends.cuda.matmul.allow_tf32 = True
 
     # 选择 split 文件
     mode_str = "corner-only (all data)" if args.corner_only else "corner + orientation (all)"
@@ -329,6 +339,12 @@ def main():
     print(f"LR scheduler: ReduceLROnPlateau(factor={args.lr_factor}, patience={args.lr_patience}, min_lr={args.lr_min})")
     print(f"Max epochs: {args.epochs}, Batch size: {args.batch_size}, LR: {args.lr}")
 
+    # 混合精度 — bf16 无需 loss scaling, fp16 走 GradScaler; off 时 scaler 为空壳
+    use_amp = args.amp_dtype != "off" and device.type == "cuda"
+    amp_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(args.amp_dtype) if use_amp else None
+    scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and args.amp_dtype == "fp16"))
+    print(f"AMP: {args.amp_dtype if use_amp else 'off'} | cudnn.benchmark: on | TF32: on")
+
     # Training
     best_val_loss = float("inf")
     total_start = time.time()
@@ -338,9 +354,11 @@ def main():
         epoch_start = time.time()
 
         train_loss = train_one_epoch(model, train_loader, criterion, optimizer, device,
-                                     corner_only=args.corner_only)
+                                     corner_only=args.corner_only,
+                                     scaler=scaler, amp_dtype=amp_dtype)
         val_loss, val_p95, val_pixel_err = validate(model, val_loader, criterion, device,
-                                                     corner_only=args.corner_only)
+                                                     corner_only=args.corner_only,
+                                                     amp_dtype=amp_dtype)
 
         current_lr = optimizer.param_groups[0]['lr']
         epoch_time = time.time() - epoch_start
