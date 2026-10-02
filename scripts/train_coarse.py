@@ -258,10 +258,17 @@ def main():
                         help="Train corner-only (no orientation head), use horizontal-only splits")
     parser.add_argument("--no-cache", action="store_true",
                         help="Disable dataset .pt cache (rebuild from disk)")
+    parser.add_argument("--dataset", choices=["letterbox", "cropped"], default="letterbox",
+                        help="letterbox=全图letterbox新数据集, cropped=旧正方形裁剪数据集")
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent.parent
-    images_dir = project_root / "data" / "raw_cropped"
+    if args.dataset == "letterbox":
+        images_dir = project_root / "data" / "raw_letterbox"
+        split_prefix = "letterbox_"
+    else:
+        images_dir = project_root / "data" / "raw_cropped"
+        split_prefix = ""
     splits_dir = project_root / "data" / "splits"
     checkpoint_dir = project_root / args.checkpoint_dir
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -271,20 +278,19 @@ def main():
     print(f"Device: {device} ({torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'})")
 
     # 选择 split 文件
-    suffix = ""  # 使用完整数据集（含横竖）
     mode_str = "corner-only (all data)" if args.corner_only else "corner + orientation (all)"
-    print(f"Mode: {mode_str}")
+    print(f"Mode: {mode_str} | dataset: {args.dataset}")
 
     # Dataset（带 .pt 缓存）
     cache_dir = str(splits_dir)
     train_ds = CoarseDataset(
-        str(images_dir), str(splits_dir / f"train{suffix}.json"),
+        str(images_dir), str(splits_dir / f"{split_prefix}train.json"),
         img_size=args.img_size, augment=not args.no_augment,
         corner_only=args.corner_only,
         cache_dir=None if args.no_cache else cache_dir,
     )
     val_ds = CoarseDataset(
-        str(images_dir), str(splits_dir / f"val{suffix}.json"),
+        str(images_dir), str(splits_dir / f"{split_prefix}val.json"),
         img_size=args.img_size, augment=False,
         corner_only=args.corner_only,
         cache_dir=None if args.no_cache else cache_dir,

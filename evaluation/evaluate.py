@@ -76,7 +76,8 @@ def compute_per_corner_metrics(pred_corners: np.ndarray, gt_corners: np.ndarray,
 # ============================================================
 # 评估主函数
 # ============================================================
-def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False):
+def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False,
+             dataset: str = "letterbox", split: str = None):
     """
     评估 coarse model
 
@@ -84,6 +85,8 @@ def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False):
         config: 配置字典
         checkpoint_path: 模型检查点路径
         corner_only: 是否为纯角点模型（无朝向头）
+        dataset: letterbox=全图letterbox数据集, cropped=旧正方形裁剪数据集
+        split: splits 目录下的 split 文件名 (不含 .json), 默认 letterbox→letterbox_test / cropped→test
     """
     project_root = Path(__file__).resolve().parent.parent
 
@@ -106,8 +109,15 @@ def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False):
     print(f"[Evaluate] Loaded checkpoint: {checkpoint_path}")
 
     # --- 数据集 ---
-    test_json = project_root / "data" / "splits" / "test.json"
-    images_dir = project_root / "data" / "raw_cropped"
+    if split:
+        split_name = split
+    else:
+        split_name = "letterbox_test" if dataset == "letterbox" else "test"
+    if dataset == "letterbox":
+        images_dir = project_root / "data" / "raw_letterbox"
+    else:
+        images_dir = project_root / "data" / "raw_cropped"
+    test_json = project_root / "data" / "splits" / f"{split_name}.json"
 
     with open(test_json, encoding="utf-8") as f:
         test_data = json.load(f)
@@ -156,7 +166,7 @@ def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False):
 
     # --- 创建结果目录 (YYMMDD-HHMM 格式) ---
     timestamp = datetime.now().strftime("%y%m%d-%H%M")
-    results_dir = project_root / "evaluation" / f"results-{timestamp}"
+    results_dir = project_root / "evaluation" / f"results-{timestamp}-{Path(checkpoint_path).stem}-{split_name}"
     results_dir.mkdir(parents=True, exist_ok=True)
 
     # --- 打印结果 ---
@@ -164,6 +174,7 @@ def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False):
     print(f"Evaluation Results — {timestamp}")
     print(f"{'='*60}")
     print(f"Checkpoint: {checkpoint_path}")
+    print(f"Split: {split_name} ({dataset})")
     print(f"Test samples: {len(all_corners_gt)}")
     print(f"Corner-only: {corner_only}")
     print(f"Image scale: {img_size}px")
@@ -196,6 +207,8 @@ def evaluate(config: dict, checkpoint_path: str, corner_only: bool = False):
     # --- 保存 JSON 报告 ---
     report = {
         "timestamp": timestamp,
+        "split": split_name,
+        "dataset": dataset,
         "checkpoint": str(checkpoint_path),
         "corner_only": corner_only,
         "img_size": img_size,
@@ -260,6 +273,10 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=str, default=None, help="Path to checkpoint (overrides config)")
     parser.add_argument("--corner-only", action="store_true",
                         help="Evaluate corner-only model (no orientation head)")
+    parser.add_argument("--dataset", choices=["letterbox", "cropped"], default="letterbox",
+                        help="letterbox=全图letterbox数据集, cropped=旧正方形裁剪数据集")
+    parser.add_argument("--split", type=str, default=None,
+                        help="split 文件名(不含 .json), 如 letterbox_test_wide")
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent.parent
@@ -282,4 +299,5 @@ if __name__ == "__main__":
         checkpoint_path = project_root / "models" / "checkpoints" / "coarse_best.pth"
 
     # 开始评估
-    evaluate(config, str(checkpoint_path), corner_only=args.corner_only)
+    evaluate(config, str(checkpoint_path), corner_only=args.corner_only,
+             dataset=args.dataset, split=args.split)

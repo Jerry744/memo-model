@@ -149,10 +149,15 @@ def _resolve_image_path(
         return None
 
 
-def _preprocess_image(image: Image.Image, use_grayscale_enhancement: bool = True) -> torch.Tensor:
+def _preprocess_image(image: Image.Image, use_grayscale_enhancement: bool = True):
     """
-    预处理图像：灰度增强 + resize + tensor
-    Returns: (1, 3, IMG_SIZE, IMG_SIZE) tensor
+    预处理图像：灰度增强 + letterbox(等比缩放+黑填充) + tensor
+
+    letterbox 与训练数据构建 (scripts/build_letterbox_dataset.py) 的 canonical
+    几何完全一致: 等比缩放进 IMG_SIZE² 画布居中, 黑色填充。
+
+    Returns: ((1, 3, IMG_SIZE, IMG_SIZE) tensor, letterbox_meta)
+             letterbox_meta = (pad_x, pad_y, content_w, content_h) 像素@IMG_SIZE
     """
     image = ImageOps.exif_transpose(image)
     image = image.convert("RGB")
@@ -161,12 +166,64 @@ def _preprocess_image(image: Image.Image, use_grayscale_enhancement: bool = True
         image = image.convert("L").convert("RGB")
         image = ImageEnhance.Contrast(image).enhance(1.3)
 
-    transform = transforms.Compose([
-        transforms.Resize((IMG_SIZE, IMG_SIZE)),
-        transforms.ToTensor(),
-    ])
-    tensor = transform(image).unsqueeze(0)
-    return tensor
+    w, h = image.size
+    scale = min(IMG_SIZE / w, IMG_SIZE / h)
+    content_w = max(1, round(w * scale))
+    content_h = max(1, round(h * scale))
+    content = image.resize((content_w, content_h), Image.BILINEAR)
+
+    canvas = Image.new("RGB", (IMG_SIZE, IMG_SIZE), (0, 0, 0))
+    pad_x = (IMG_SIZE - content_w) // 2
+    pad_y = (IMG_SIZE - content_h) // 2
+    canvas.paste(content, (pad_x, pad_y))
+
+    tensor = transforms.ToTensor()(canvas).unsqueeze(0)
+    return tensor, (pad_x, pad_y, content_w, content_h)
+
+
+def _unletterbox_corners(corners, letterbox_meta):
+    """
+    将 letterbox 画布上的归一化角点 [0,1] 逆变换回原图归一化坐标 [0,1]。
+    """
+    pad_x, pad_y, content_w, content_h = letterbox_meta
+    out = []
+    for i in range(4):
+        x = (corners[i * 2] * IMG_SIZE - pad_x) / content_w
+        y = (corners[i * 2 + 1] * IMG_SIZE - pad_y) / content_h
+        out.append(min(max(x, 0.0), 1.0))
+        out.append(min(max(y, 0.0), 1.0))
+    return out
+
+
+def _reorder_corners_physical(corners):
+    """
+    将 4 角点按物理位置重排为 [TL, TR, BL, BR] (顶边左/右, 底边左/右)。
+
+    模型输出顺序 (↖↗↙↘) 在倾斜/新视角下可能在同一水平对内左右互换,
+    导致多边形回写成蝴蝶结。此函数只修正顺序, 不改变任何点位。
+    算法: 绕质心循环排序 → 取中点 y 最小的边为顶边 → 按 x 分左右。
+    """
+    import math
+    pts = [(corners[i * 2], corners[i * 2 + 1]) for i in range(4)]
+    cx = sum(p[0] for p in pts) / 4.0
+    cy = sum(p[1] for p in pts) / 4.0
+    cyc = sorted(pts, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
+
+    best_e, best_y = 0, float("inf")
+    for e in range(4):
+        my = (cyc[e][1] + cyc[(e + 1) % 4][1]) / 2.0
+        if my < best_y:
+            best_y, best_e = my, e
+
+    a, b = cyc[best_e], cyc[(best_e + 1) % 4]
+    top_left, top_right = (a, b) if a[0] <= b[0] else (b, a)
+    a, b = cyc[(best_e + 2) % 4], cyc[(best_e + 3) % 4]
+    bot_left, bot_right = (a, b) if a[0] <= b[0] else (b, a)
+
+    out = []
+    for p in (top_left, top_right, bot_left, bot_right):
+        out.extend(p)
+    return out
 
 
 def _classify_clarity(corners: List[float], presence_threshold: float, clarity_threshold: float) -> str:
@@ -414,8 +471,8 @@ class MemoModelV2Backend(LabelStudioMLBase):
                 })
                 continue
 
-            # 预处理
-            tensor = _preprocess_image(image, self.use_grayscale_enhancement)
+            # 预处理 (letterbox)
+            tensor, lb_meta = _preprocess_image(image, self.use_grayscale_enhancement)
             tensor = tensor.to(device)
 
             # 推理
@@ -424,11 +481,18 @@ class MemoModelV2Backend(LabelStudioMLBase):
             # 兼容新模型(dict)和旧模型(tensor)输出格式
             if isinstance(output, dict):
                 corners = output["corners"][0].cpu().tolist()
-                orientation_raw = output["orientation"][0].cpu().item()
-                orientation_label = "vertical" if orientation_raw > 0.5 else "horizontal"
+                if "orientation" in output and output["orientation"].numel() > 0:
+                    orientation_raw = output["orientation"][0].cpu().item()
+                    orientation_label = "vertical" if orientation_raw > 0.5 else "horizontal"
+                else:
+                    orientation_label = None  # corner-only 模型无朝向输出
             else:
                 corners = output[0].cpu().tolist()
                 orientation_label = None  # 旧模型无朝向输出
+
+            # letterbox 画布坐标 → 原图坐标 → 物理顺序重排 (TL,TR,BL,BR)
+            corners = _reorder_corners_physical(
+                _unletterbox_corners(corners, lb_meta))
 
             # --- 构建 Label Studio 结果 ---
             ls_results = []

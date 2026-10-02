@@ -72,3 +72,8 @@ dumped_files/
 results_*/
 label-studio-token.txt
 scripts/test_ls_token.py
+
+# --- 评估产物 (生成物不进 git) ---
+evaluation/results-*/
+evaluation/evaluate-images/
+__MACOSX/
