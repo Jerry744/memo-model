@@ -43,8 +43,9 @@ CORNER_LABELS = ["↖︎", "↗︎", "↙︎", "↘︎"]
 # 变体内容类型及概率:
 #   full = 整张照片内容;   wide = 全宽横条 (模拟 16:9/21:9 画幅)
 #   tall = 全高竖条 (模拟 3:4/9:16 画幅); zoom = 产品特写 (memo+小边距)
-VARIANT_KINDS = ["full", "wide", "tall", "zoom"]
-VARIANT_WEIGHTS = [0.25, 0.35, 0.20, 0.20]
+#   fill = memo 撑满画布 (贴边/撑满构图, 修复横向塌缩)
+VARIANT_KINDS = ["full", "wide", "tall", "zoom", "fill"]
+VARIANT_WEIGHTS = [0.22, 0.33, 0.15, 0.15, 0.15]
 
 # 填充色: 黑为主 (与部署 letterbox 一致), 少量灰/白增强边缘对比鲁棒性
 PAD_COLORS = [((0, 0, 0), 0.80), ((128, 128, 128), 0.10), ((255, 255, 255), 0.10)]
@@ -212,6 +213,9 @@ def main():
                         help="变体内容缩放下限 (相对 fit 尺寸)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--jpg-quality", type=int, default=95)
+    parser.add_argument("--import-sqcrop", action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help="导入旧正方形裁剪样本(fills≈0.85-1.0 撑满 regime, 只读不改旧数据)")
     parser.add_argument("--preview-dir", default="data/preview_letterbox")
     parser.add_argument("--preview-count", type=int, default=24)
     args = parser.parse_args()
@@ -326,15 +330,22 @@ def main():
                     aspect = rng.uniform(0.45, 0.72)  # 9:16 ~ 3:4 画幅
                     crop_box, content_aspect, aspect_ok = fit_aspect_box(
                         bbox, rw, rh, aspect, margin=rng.uniform(0.02, 0.12) * rh)
-                else:  # zoom: memo 特写
+                elif kind == "zoom":
                     mx0, my0, mx1, my1 = bbox
-                    m = rng.uniform(0.05, 0.45) * max(mx1 - mx0, my1 - my0)
+                    m = rng.uniform(0.02, 0.35) * max(mx1 - mx0, my1 - my0)
+                    crop_box = (max(0.0, mx0 - m), max(0.0, my0 - m),
+                                min(float(rw), mx1 + m), min(float(rh), my1 + m))
+                    content_aspect = ((crop_box[2] - crop_box[0]) /
+                                      (crop_box[3] - crop_box[1]))
+                else:  # fill: memo 撑满画布 (scale 固定 1.0)
+                    mx0, my0, mx1, my1 = bbox
+                    m = rng.uniform(0.0, 0.04) * max(mx1 - mx0, my1 - my0)
                     crop_box = (max(0.0, mx0 - m), max(0.0, my0 - m),
                                 min(float(rw), mx1 + m), min(float(rh), my1 + m))
                     content_aspect = ((crop_box[2] - crop_box[0]) /
                                       (crop_box[3] - crop_box[1]))
 
-                scale = rng.uniform(args.scale_min, 1.0)
+                scale = 1.0 if kind == "fill" else rng.uniform(args.scale_min, 1.0)
                 pad_color = choose_pad_color(rng)
                 canvas, pct = render_sample(
                     rotated, rot_points, crop_box, scale, pad_color,
@@ -356,6 +367,42 @@ def main():
                                   (img_w, img_h))
                 output_annotations.append(out)
                 preview_pool.append((out_dir / fname, out))
+
+    # ── 导入旧正方形裁剪样本 (撑满 regime, 覆盖"产品贴边/撑满"构图) ──
+    if args.import_sqcrop:
+        sq_ann_path = project_root / "data" / "annotations" / "cropped_annotations.json"
+        if sq_ann_path.exists():
+            with open(sq_ann_path, encoding="utf-8") as f:
+                sq_anns = json.load(f)
+            stem_to_src = {p.stem: p.name for p in raw_dir.iterdir() if p.is_file()}
+            src_sizes = {a["source"]: a["source_size"] for a in output_annotations}
+            sq_dir = project_root / "data" / "raw_cropped"
+            n_sq = 0
+            for a in tqdm(sq_anns, desc="导入 sqcrop"):
+                name = Path(a["img"]).name          # {stem}_rot{r}.jpg
+                if "_rot" not in name:
+                    continue
+                stem, rot_s = name.rsplit("_rot", 1)
+                rotation = int(rot_s.split(".")[0])
+                src = stem_to_src.get(stem)
+                src_img = sq_dir / name
+                if src is None or not src_img.exists():
+                    continue
+                # 裁剪图是 3000px 级方图, 存 256² 与训练分辨率一致
+                im = Image.open(src_img).convert("RGB")
+                im = im.resize((args.img_size, args.img_size), Image.BILINEAR)
+                out_name = f"{name[:-4]}_sq.jpg"
+                im.save(out_dir / out_name, quality=args.jpg_quality)
+                entry_id += 1
+                pct = [(kp["x"], kp["y"]) for kp in a["kp-1"][:4]]
+                output_annotations.append(build_entry(
+                    out_name, entry_id, pct, a.get("orientation", 0), a, src,
+                    rotation,
+                    {"kind": "sqcrop", "scale": 1.0, "pad": [0, 0, 0],
+                     "content_aspect": 1.0, "aspect_ok": True},
+                    src_sizes.get(src, (args.img_size, args.img_size))))
+                n_sq += 1
+            print(f"sqcrop 导入: {n_sq} 样本")
 
     # ── 写标注 ──
     out_json_path = project_root / args.out_json
