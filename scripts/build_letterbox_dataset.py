@@ -59,6 +59,20 @@ def normalize_kp_order(kp_list):
         slots[r] = kp
     return [slots[i] for i in range(4)]
 
+
+def label_role_of(kp):
+    lab = kp.get("keypointlabels", [""])[0].replace("︎", "").strip()
+    return LABEL_ROLE.get(lab)
+
+
+# 旧角色 j 的点旋转 CW angle 后所在的新物理角色
+ROT_ROLE_MAP = {
+    0:   [0, 1, 2, 3],
+    90:  [1, 3, 0, 2],
+    180: [3, 2, 1, 0],
+    270: [2, 0, 3, 1],
+}
+
 # 变体内容类型及概率:
 #   full = 整张照片内容;   wide = 全宽横条 (模拟 16:9/21:9 画幅)
 #   tall = 全高竖条 (模拟 3:4/9:16 画幅); zoom = 产品特写 (memo+小边距)
@@ -396,6 +410,9 @@ def main():
                 sq_anns = json.load(f)
             stem_to_src = {p.stem: p.name for p in raw_dir.iterdir() if p.is_file()}
             src_sizes = {a["source"]: a["source_size"] for a in output_annotations}
+            # 源条目索引 (keypointlabels 是角色真值; cropped_annotations 的
+            # keypointlabels 被 square_crop 按索引强写, 不可信)
+            src_by_name = {Path(e["img"]).name: e for e in annotations}
             sq_dir = project_root / "data" / "raw_cropped"
             n_sq = 0
             for a in tqdm(sq_anns, desc="导入 sqcrop"):
@@ -404,26 +421,42 @@ def main():
                     continue
                 stem, rot_s = name.rsplit("_rot", 1)
                 rotation = int(rot_s.split(".")[0])
-                src = stem_to_src.get(stem)
+                src_name = stem_to_src.get(stem)
+                src_entry = src_by_name.get(src_name)
                 src_img = sq_dir / name
-                if src is None or not src_img.exists():
+                if src_entry is None or src_img.exists() is False:
                     continue
+                # 由源标注角色重建物理顺序: square_crop 存储 j 位置的点来自
+                # 源数组 remap[j], 其角色经 rotation 映射到新物理角色
+                remap = ROTATION_INDEX_MAP[rotation]
+                rot_role = ROT_ROLE_MAP[rotation]
+                slots = {}
+                ok = True
+                for j in range(4):
+                    r_src = label_role_of(src_entry["kp-1"][remap[j]])
+                    if r_src is None:
+                        ok = False
+                        break
+                    phys = rot_role[r_src]
+                    if phys in slots:
+                        ok = False
+                        break
+                    slots[phys] = (a["kp-1"][j]["x"], a["kp-1"][j]["y"])
+                if not ok or len(slots) != 4:
+                    continue
+                pct = [slots[i] for i in range(4)]
                 # 裁剪图是 3000px 级方图, 存 256² 与训练分辨率一致
-                kps = normalize_kp_order(a["kp-1"])
-                if kps is None:
-                    continue
                 im = Image.open(src_img).convert("RGB")
                 im = im.resize((args.img_size, args.img_size), Image.BILINEAR)
                 out_name = f"{name[:-4]}_sq.jpg"
                 im.save(out_dir / out_name, quality=args.jpg_quality)
                 entry_id += 1
-                pct = [(kp["x"], kp["y"]) for kp in kps]
                 output_annotations.append(build_entry(
-                    out_name, entry_id, pct, a.get("orientation", 0), a, src,
+                    out_name, entry_id, pct, a.get("orientation", 0), a, src_name,
                     rotation,
                     {"kind": "sqcrop", "scale": 1.0, "pad": [0, 0, 0],
                      "content_aspect": 1.0, "aspect_ok": True},
-                    src_sizes.get(src, (args.img_size, args.img_size))))
+                    src_sizes.get(src_name, (args.img_size, args.img_size))))
                 n_sq += 1
             print(f"sqcrop 导入: {n_sq} 样本")
 

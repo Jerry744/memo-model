@@ -190,15 +190,16 @@ def train_one_epoch(model, loader, criterion, optimizer, device, corner_only=Fal
             outputs = model(images)
             corners_pred = outputs["corners"]
 
-            # loss 以 fp32 计算 — 回归量级小 (~1e-3), 低精度会损失角点精度
-            corner_loss = criterion(corners_pred.float(), corners_gt)
-            loss = corner_loss
+        # loss 在 autocast 外以 fp32 计算 — 回归量级小 (~1e-3), 低精度会损失角点精度;
+        # BCE 在 autocast 下被禁用 (unsafe to autocast), 必须在 fp32 域计算
+        corner_loss = criterion(corners_pred.float(), corners_gt)
+        loss = corner_loss
 
-            # 朝向分类损失 (BCE)
-            if not corner_only and "orientation" in outputs and outputs["orientation"].numel() > 0:
-                ori_gt = batch["orientation"].to(device, non_blocking=True)
-                ori_loss = nn.functional.binary_cross_entropy(outputs["orientation"].float(), ori_gt)
-                loss = corner_loss + 0.3 * ori_loss
+        # 朝向分类损失 (BCE)
+        if not corner_only and "orientation" in outputs and outputs["orientation"].numel() > 0:
+            ori_gt = batch["orientation"].to(device, non_blocking=True)
+            ori_loss = nn.functional.binary_cross_entropy(outputs["orientation"].float(), ori_gt)
+            loss = corner_loss + 0.3 * ori_loss
 
         scaler.scale(loss).backward()
         scaler.step(optimizer)
