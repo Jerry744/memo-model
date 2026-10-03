@@ -51,12 +51,21 @@ def normalize_kp_order(kp_list):
 
 # 旋转索引重映射表: rotation_remap[angle] = [新顺序中第i个点取自原始的第几个]
 # 确保旋转后 ↖↗↙↘ 的物理位置正确，识别顺序保持不变
+# (原始 = normalize_kp_order 归一后的 [TL,TR,BL,BR])
 ROTATION_INDEX_MAP = {
     0:   [0, 1, 2, 3],  # 无变化
     90:  [2, 0, 3, 1],  # 90° CW: ↖←↙, ↗←↖, ↙←↘, ↘←↗
     180: [3, 2, 1, 0],  # 180°: ↖←↘, ↗←↙, ↙←↗, ↘←↖
     270: [1, 3, 0, 2],  # 270° CW: ↖←↗, ↗←↘, ↙←↖, ↘←↙
 }
+
+# 输出约定: kp-1 数组槽 i = 样本帧物理角色 i ([TL,TR,BL,BR]),
+# keypointlabels 按槽强写 (与数组一致)。
+# 注意: 磁盘上的 data/annotations/cropped_annotations.json 是**旧版**(无 normalize)
+# 的产物, 槽位随点击序 remap 存储、不可信; 下游 build_letterbox_dataset.py 的
+# sqcrop 导入按 assign_physical_roles 几何归一读取, 不依赖本约定。
+# 用现行 square_crop.py 重新生成中间文件时下游无需改造 (几何归一两种约定通吃),
+# 但请按"老数据保留"原则不要直接覆盖旧中间文件/旧 raw_cropped。
 
 
 def extract_basename(img_path: str) -> str:

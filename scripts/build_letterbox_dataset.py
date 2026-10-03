@@ -60,18 +60,36 @@ def normalize_kp_order(kp_list):
     return [slots[i] for i in range(4)]
 
 
-def label_role_of(kp):
-    lab = kp.get("keypointlabels", [""])[0].replace("︎", "").strip()
-    return LABEL_ROLE.get(lab)
+def assign_physical_roles(points_pct):
+    """把任意槽位顺序的 4 点归到物理 [TL,TR,BL,BR] (样本帧, 部署语义)。
 
+    角色一律以**样本帧几何**为准, 不依赖来源文件的槽位/标签约定
+    (cropped_annotations 的约定随生成器版本而变: 旧版按点击序 remap 存储,
+    新版按物理序; 槽位/标签都不可信, 几何是唯一真值)。
 
-# 旧角色 j 的点旋转 CW angle 后所在的新物理角色
-ROT_ROLE_MAP = {
-    0:   [0, 1, 2, 3],
-    90:  [1, 3, 0, 2],
-    180: [3, 2, 1, 0],
-    270: [2, 0, 3, 1],
-}
+    主判定 = reorder_corners_physical 算法 (中点 y 最小的边为顶边, 再按 x 分左右);
+    交叉校验 = x+y 启发式 (TL=argmin(x+y), BR=argmax(x+y),
+    TR=argmax(x-y), BL=argmin(x-y))。两者不一致 (极端滚转/退化形状) 返回 None。
+    """
+    p = list(points_pct)
+    cx = sum(q[0] for q in p) / 4.0
+    cy = sum(q[1] for q in p) / 4.0
+    cyc = sorted(range(4), key=lambda i: math.atan2(p[i][1] - cy, p[i][0] - cx))
+    best_e, best_y = 0, float("inf")
+    for e in range(4):
+        my = (p[cyc[e]][1] + p[cyc[(e + 1) % 4]][1]) / 2.0
+        if my < best_y:
+            best_y, best_e = my, e
+    a, b = cyc[best_e], cyc[(best_e + 1) % 4]
+    tl, tr = (a, b) if p[a][0] <= p[b][0] else (b, a)
+    a, b = cyc[(best_e + 2) % 4], cyc[(best_e + 3) % 4]
+    bl, br = (a, b) if p[a][0] <= p[b][0] else (b, a)
+    s = [q[0] + q[1] for q in p]
+    d = [q[0] - q[1] for q in p]
+    heu = (s.index(min(s)), d.index(max(d)), d.index(min(d)), s.index(max(s)))
+    if heu != (tl, tr, bl, br):
+        return None
+    return [p[tl], p[tr], p[bl], p[br]]
 
 # 变体内容类型及概率:
 #   full = 整张照片内容;   wide = 全宽横条 (模拟 16:9/21:9 画幅)
@@ -410,8 +428,10 @@ def main():
                 sq_anns = json.load(f)
             stem_to_src = {p.stem: p.name for p in raw_dir.iterdir() if p.is_file()}
             src_sizes = {a["source"]: a["source_size"] for a in output_annotations}
-            # 源条目索引 (keypointlabels 是角色真值; cropped_annotations 的
-            # keypointlabels 被 square_crop 按索引强写, 不可信)
+            # 源条目仅作门禁 (角色完整性与主路径一致), 不参与角色推断:
+            # cropped_annotations 的槽位/标签约定随生成器版本而变 (旧版按点击序
+            # remap 存储, 新版按物理序), 一律按样本帧几何归一到物理
+            # [TL,TR,BL,BR], 见 assign_physical_roles
             src_by_name = {Path(e["img"]).name: e for e in annotations}
             sq_dir = project_root / "data" / "raw_cropped"
             n_sq = 0
@@ -426,23 +446,14 @@ def main():
                 src_img = sq_dir / name
                 if src_entry is None or src_img.exists() is False:
                     continue
-                # 由源标注角色重建物理顺序: square_crop 存储 j 位置的点来自
-                # 源数组 remap[j], 其角色经 rotation 映射到新物理角色
-                remap = ROTATION_INDEX_MAP[rotation]
-                rot_role = ROT_ROLE_MAP[rotation]
-                slots = {}
-                ok = True
-                for j in range(4):
-                    r_src = label_role_of(src_entry["kp-1"][remap[j]])
-                    if r_src is None:
-                        ok = False
-                        break
-                    phys = rot_role[r_src]
-                    if phys in slots:
-                        ok = False
-                        break
-                    slots[phys] = (a["kp-1"][j]["x"], a["kp-1"][j]["y"])
-                if not ok or len(slots) != 4:
+                # 与主路径同源门禁: 角色标签缺失/重复的源不进数据集
+                if normalize_kp_order(src_entry.get("kp-1", [])) is None:
+                    continue
+                pts = [(kp["x"], kp["y"]) for kp in a["kp-1"][:4]]
+                slots = assign_physical_roles(pts)
+                if slots is None:
+                    discarded.append({"img": a["img"],
+                                      "reason": "sqcrop 角色几何判定歧义 (跳过)"})
                     continue
                 pct = [slots[i] for i in range(4)]
                 # 裁剪图是 3000px 级方图, 存 256² 与训练分辨率一致
@@ -459,6 +470,24 @@ def main():
                     src_sizes.get(src_name, (args.img_size, args.img_size))))
                 n_sq += 1
             print(f"sqcrop 导入: {n_sq} 样本")
+
+    # ── 全量语义校验: 槽 i 必须是样本帧物理角色 i (x+y 最小点 = TL) ──
+    # 违反 = 构建逻辑错误, 中止写出; 几何歧义 (极端滚转) 样本保留
+    # (其标签来自源标注角色变换, 优于几何判定), 仅计数报告
+    n_viol = n_amb = 0
+    for out in output_annotations:
+        pts = [(kp["x"], kp["y"]) for kp in out["kp-1"][:4]]
+        slots = assign_physical_roles(pts)
+        if slots is None:
+            n_amb += 1
+            continue
+        if any(abs(slots[i][0] - pts[i][0]) > 1e-6 or abs(slots[i][1] - pts[i][1]) > 1e-6
+               for i in range(4)):
+            n_viol += 1
+            print(f"  [角色违反] {Path(out['img']).name}: {pts}")
+    print(f"语义校验: 物理角色违反 {n_viol} / {len(output_annotations)}, "
+          f"几何歧义 {n_amb} (保留)")
+    assert n_viol == 0, f"物理角色违反 {n_viol} 条 — 数据集语义不一致, 中止写出"
 
     # ── 写标注 ──
     out_json_path = project_root / args.out_json
