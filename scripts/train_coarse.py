@@ -49,6 +49,7 @@ class CoarseDataset(Dataset):
                  img_size: int = 256, augment: bool = False,
                  grayscale_enhance: bool = True,
                  corner_only: bool = False,
+                 hflip: bool = False,
                  cache_dir: str = None):
         super().__init__()
         self.images_dir = images_dir
@@ -56,6 +57,7 @@ class CoarseDataset(Dataset):
         self.augment = augment
         self.grayscale_enhance = grayscale_enhance
         self.corner_only = corner_only
+        self.hflip = hflip
 
         with open(annotations_path, "r", encoding="utf-8") as f:
             self.annotations = json.load(f)
@@ -143,6 +145,14 @@ class CoarseDataset(Dataset):
 
         # 在线增强（仅 train 模式，在 tensor 上操作）
         if self.augment:
+            # 水平翻转: 图像镜像 + 角点 x->1-x 且左右角色互换 (TL<->TR, BL<->BR)。
+            # 保持 keystone 符号 (顶/底宽不变), 用于 rot0 消融下保留翻转鲁棒性
+            if self.hflip and torch.rand(1).item() < 0.5:
+                image = torch.flip(image, dims=[2])
+                x0, y0, x1, y1, x2, y2, x3, y3 = corners.tolist()
+                corners = torch.tensor([1 - x1, y1, 1 - x0, y0,
+                                        1 - x3, y3, 1 - x2, y2],
+                                       dtype=torch.float32)
             image = self._augment_tensor(image)
 
         result = {"image": image, "corners": corners}
@@ -268,6 +278,10 @@ def main():
                         help="Disable dataset .pt cache (rebuild from disk)")
     parser.add_argument("--dataset", choices=["letterbox", "cropped"], default="letterbox",
                         help="letterbox=全图letterbox新数据集, cropped=旧正方形裁剪数据集")
+    parser.add_argument("--split-tag", type=str, default="",
+                        help="split 文件名追加标签, 如 rot0 -> letterbox_rot0_train.json")
+    parser.add_argument("--hflip", action="store_true",
+                        help="水平翻转增广 (图像+角点同步镜像, 保持 keystone 符号)")
     parser.add_argument("--amp-dtype", choices=["bf16", "fp16", "off"], default="bf16",
                         help="混合精度 dtype (off=纯 fp32)")
     args = parser.parse_args()
@@ -279,6 +293,8 @@ def main():
     else:
         images_dir = project_root / "data" / "raw_cropped"
         split_prefix = ""
+    if args.split_tag:
+        split_prefix = f"{split_prefix}{args.split_tag}_"
     splits_dir = project_root / "data" / "splits"
     checkpoint_dir = project_root / args.checkpoint_dir
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -293,7 +309,7 @@ def main():
 
     # 选择 split 文件
     mode_str = "corner-only (all data)" if args.corner_only else "corner + orientation (all)"
-    print(f"Mode: {mode_str} | dataset: {args.dataset}")
+    print(f"Mode: {mode_str} | dataset: {args.dataset} | split: {split_prefix} | hflip: {args.hflip}")
 
     # Dataset（带 .pt 缓存）
     cache_dir = str(splits_dir)
@@ -301,6 +317,7 @@ def main():
         str(images_dir), str(splits_dir / f"{split_prefix}train.json"),
         img_size=args.img_size, augment=not args.no_augment,
         corner_only=args.corner_only,
+        hflip=args.hflip,
         cache_dir=None if args.no_cache else cache_dir,
     )
     val_ds = CoarseDataset(
@@ -376,7 +393,7 @@ def main():
         # Save best model based on val_loss
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            best_path = checkpoint_dir / "coarse_best.pth"
+            best_path = checkpoint_dir / f"coarse_best{('_' + args.split_tag) if args.split_tag else ''}.pth"
             torch.save(model.state_dict(), best_path)
             print(f"  ★ Best model saved (val_loss={best_val_loss:.6f})")
         else:
@@ -390,7 +407,8 @@ def main():
     print(f"Training complete!")
     print(f"Best val loss: {best_val_loss:.6f}")
     print(f"Total time: {total_time:.0f}s ({total_time/60:.1f} min)")
-    print(f"Checkpoint: {checkpoint_dir / 'coarse_best.pth'}")
+    ckpt_suffix = f"_{args.split_tag}" if args.split_tag else ""
+    print(f"Checkpoint: {checkpoint_dir / f'coarse_best{ckpt_suffix}.pth'}")
 
 
 if __name__ == "__main__":
