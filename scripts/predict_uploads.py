@@ -73,13 +73,19 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = CornerNet(num_outputs=8, num_orientations=0, pretrained=False,
-                      legacy_mode=False)
     state = torch.load(PROJECT / args.checkpoint, map_location=device,
                        weights_only=True)
+    if isinstance(state, dict) and "model_state_dict" in state:
+        state = state["model_state_dict"]
+    state = {k.removeprefix("module."): v for k, v in state.items()}
+    # 按 checkpoint 自适应朝向头宽度 (0=corner-only 存根, 1=带朝向头)
+    n_ori = (state["orientation_head.2.weight"].shape[0]
+             if "orientation_head.2.weight" in state else 0)
+    model = CornerNet(num_outputs=8, num_orientations=n_ori, pretrained=False,
+                      legacy_mode=False)
     model.load_state_dict(state, strict=False)
     model.eval().to(device)
-    print(f"checkpoint: {args.checkpoint}  device: {device}")
+    print(f"checkpoint: {args.checkpoint}  device: {device}  ori_head: {n_ori}")
 
     files = sorted(p for p in images_dir.iterdir()
                    if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
