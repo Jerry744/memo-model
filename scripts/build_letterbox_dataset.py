@@ -40,6 +40,25 @@ ROTATION_INDEX_MAP = {
 
 CORNER_LABELS = ["↖︎", "↗︎", "↙︎", "↘︎"]
 
+# 角点角色归一: Label Studio 导出的 kp-1 数组顺序随标注员点击顺序而变
+# (实测 491 张源标注: 267 张顺时针 ↖↗↘↙ / 222 张 ↖↗↙↘ / 2 张杂序),
+# 必须按 keypointlabels 归一到 [↖,↗,↙,↘], 否则角色错位污染全部派生样本
+LABEL_ROLE = {"↖": 0, "↗": 1, "↙": 2, "↘": 3}
+
+
+def normalize_kp_order(kp_list):
+    """按 keypointlabels 归一为 [TL,TR,BL,BR] 顺序; 标签缺失/重复返回 None"""
+    if not kp_list or len(kp_list) < 4:
+        return None
+    slots = {}
+    for kp in kp_list[:4]:
+        lab = kp.get("keypointlabels", [""])[0].replace("︎", "").strip()
+        r = LABEL_ROLE.get(lab)
+        if r is None or r in slots:
+            return None
+        slots[r] = kp
+    return [slots[i] for i in range(4)]
+
 # 变体内容类型及概率:
 #   full = 整张照片内容;   wide = 全宽横条 (模拟 16:9/21:9 画幅)
 #   tall = 全高竖条 (模拟 3:4/9:16 画幅); zoom = 产品特写 (memo+小边距)
@@ -246,9 +265,10 @@ def main():
             discarded.append({"img": entry["img"], "reason": "图片文件不存在"})
             continue
 
-        kp_list = entry.get("kp-1", [])
-        if len(kp_list) != 4:
-            discarded.append({"img": entry["img"], "reason": f"角点数量不是 4: {len(kp_list)}"})
+        kp_list = normalize_kp_order(entry.get("kp-1", []))
+        if kp_list is None:
+            discarded.append({"img": entry["img"],
+                              "reason": "角点角色标签缺失/重复 (标注错误)"})
             continue
 
         try:
@@ -389,12 +409,15 @@ def main():
                 if src is None or not src_img.exists():
                     continue
                 # 裁剪图是 3000px 级方图, 存 256² 与训练分辨率一致
+                kps = normalize_kp_order(a["kp-1"])
+                if kps is None:
+                    continue
                 im = Image.open(src_img).convert("RGB")
                 im = im.resize((args.img_size, args.img_size), Image.BILINEAR)
                 out_name = f"{name[:-4]}_sq.jpg"
                 im.save(out_dir / out_name, quality=args.jpg_quality)
                 entry_id += 1
-                pct = [(kp["x"], kp["y"]) for kp in a["kp-1"][:4]]
+                pct = [(kp["x"], kp["y"]) for kp in kps]
                 output_annotations.append(build_entry(
                     out_name, entry_id, pct, a.get("orientation", 0), a, src,
                     rotation,

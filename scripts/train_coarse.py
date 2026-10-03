@@ -60,8 +60,11 @@ class CoarseDataset(Dataset):
         with open(annotations_path, "r", encoding="utf-8") as f:
             self.annotations = json.load(f)
 
-        # 生成缓存文件名（基于参数哈希; _u8 = uint8 缓存格式, 体积为 float32 的 1/4）
-        cache_key = f"{annotations_path}_{img_size}_{grayscale_enhance}_{corner_only}_u8"
+        # 生成缓存文件名（基于标注内容+参数哈希; _u8 = uint8 缓存格式, 体积为 float32 的 1/4）
+        # 含标注文件内容 md5: 标注被重建后自动失效, 防止静默复用旧缓存
+        with open(annotations_path, "rb") as f:
+            ann_md5 = hashlib.md5(f.read()).hexdigest()[:8]
+        cache_key = f"{annotations_path}_{ann_md5}_{img_size}_{grayscale_enhance}_{corner_only}_u8"
         cache_hash = hashlib.md5(cache_key.encode()).hexdigest()[:8]
         if cache_dir is None:
             cache_dir = str(Path(annotations_path).parent)

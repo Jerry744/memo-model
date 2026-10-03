@@ -30,6 +30,25 @@ JPG_QUALITY = 95
 # 四个角点的识别顺序标签（必须与原始标注一致）
 CORNER_LABELS = ["↖︎", "↗︎", "↙︎", "↘︎"]
 
+# 角点角色归一: Label Studio 导出的 kp-1 数组顺序随标注员点击顺序而变
+# (实测 491 张源标注: 267 张顺时针 ↖↗↘↙ / 222 张 ↖↗↙↘), 必须按 keypointlabels
+# 归一到 [↖,↗,↙,↘], 否则角色错位污染全部派生样本
+LABEL_ROLE = {"↖": 0, "↗": 1, "↙": 2, "↘": 3}
+
+
+def normalize_kp_order(kp_list):
+    """按 keypointlabels 归一为 [TL,TR,BL,BR] 顺序; 标签缺失/重复返回 None"""
+    if not kp_list or len(kp_list) < 4:
+        return None
+    slots = {}
+    for kp in kp_list[:4]:
+        lab = kp.get("keypointlabels", [""])[0].replace("︎", "").strip()
+        r = LABEL_ROLE.get(lab)
+        if r is None or r in slots:
+            return None
+        slots[r] = kp
+    return [slots[i] for i in range(4)]
+
 # 旋转索引重映射表: rotation_remap[angle] = [新顺序中第i个点取自原始的第几个]
 # 确保旋转后 ↖↗↙↘ 的物理位置正确，识别顺序保持不变
 ROTATION_INDEX_MAP = {
@@ -196,11 +215,11 @@ def main():
             continue
 
         img_w, img_h = img.size
-        kp_list = entry.get("kp-1", [])
-        if len(kp_list) != 4:
+        kp_list = normalize_kp_order(entry.get("kp-1", []))
+        if kp_list is None:
             discarded.append({
                 "img": entry["img"],
-                "reason": f"角点数量不是 4: {len(kp_list)}",
+                "reason": "角点角色标签缺失/重复 (标注错误)",
             })
             continue
 
