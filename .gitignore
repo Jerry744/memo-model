@@ -80,3 +80,6 @@ __MACOSX/
 
 # --- 手交接打包产物 (模型/ONNX, 不进 git) ---
 dist/
+
+# --- 评估叠图产物 (生成物不进 git) ---
+evaluation/annotated_*/
