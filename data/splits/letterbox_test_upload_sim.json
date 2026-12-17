@@ -1,0 +1,416 @@
+[
+ {
+  "img": "/data/upload/1/02302529-capture_1771360877430_rot90_upload_sim.jpg",
+  "id": 5519,
+  "kp-1": [
+   {
+    "x": 47.044420922774414,
+    "y": 29.92598801543459,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↖︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 79.27763743343938,
+    "y": 28.637497287571456,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↗︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 47.502777732190594,
+    "y": 70.61118913724258,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↙︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 79.70866136624298,
+    "y": 71.37351758407004,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↘︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   }
+  ],
+  "orientation": 1,
+  "source": "02302529-capture_1771360877430.jpg",
+  "source_size": [
+   2160,
+   3840
+  ],
+  "rotation": 90,
+  "variant": {
+   "kind": "upload_sim",
+   "scale": 1.0,
+   "pad": [
+    0,
+    0,
+    0
+   ],
+   "content_aspect": 1.7777777777777777,
+   "aspect_ok": true
+  },
+  "annotator": 2,
+  "annotation_id": 490,
+  "created_at": "2026-02-17T23:16:35.063810Z",
+  "updated_at": "2026-02-17T23:16:35.063826Z",
+  "lead_time": 20.693
+ },
+ {
+  "img": "/data/upload/1/02302529-capture_1771360877430_rot270_upload_sim.jpg",
+  "id": 5526,
+  "kp-1": [
+   {
+    "x": 20.291338633757018,
+    "y": 28.63564395213635,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↖︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 52.49722226780942,
+    "y": 29.397972398963805,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↗︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 20.72236256656061,
+    "y": 71.37166424863493,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↙︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 52.95557907722559,
+    "y": 70.08317352077181,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↘︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   }
+  ],
+  "orientation": 1,
+  "source": "02302529-capture_1771360877430.jpg",
+  "source_size": [
+   2160,
+   3840
+  ],
+  "rotation": 270,
+  "variant": {
+   "kind": "upload_sim",
+   "scale": 1.0,
+   "pad": [
+    0,
+    0,
+    0
+   ],
+   "content_aspect": 1.7777777777777777,
+   "aspect_ok": true
+  },
+  "annotator": 2,
+  "annotation_id": 490,
+  "created_at": "2026-02-17T23:16:35.063810Z",
+  "updated_at": "2026-02-17T23:16:35.063826Z",
+  "lead_time": 20.693
+ },
+ {
+  "img": "/data/upload/1/92ce8623-capture_1771360873279_rot90_upload_sim.jpg",
+  "id": 5649,
+  "kp-1": [
+   {
+    "x": 41.31608725789918,
+    "y": 29.32244267527927,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↖︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 73.62280962953626,
+    "y": 28.57532619685081,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↗︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 41.41643880079249,
+    "y": 70.63732511953118,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↙︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 73.34569243181062,
+    "y": 71.45139369537648,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↘︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   }
+  ],
+  "orientation": 1,
+  "source": "92ce8623-capture_1771360873279.jpg",
+  "source_size": [
+   2160,
+   3840
+  ],
+  "rotation": 90,
+  "variant": {
+   "kind": "upload_sim",
+   "scale": 1.0,
+   "pad": [
+    0,
+    0,
+    0
+   ],
+   "content_aspect": 1.7777777777777777,
+   "aspect_ok": true
+  },
+  "annotator": 2,
+  "annotation_id": 480,
+  "created_at": "2026-02-17T23:12:14.169506Z",
+  "updated_at": "2026-02-17T23:12:14.169517Z",
+  "lead_time": 15.879
+ },
+ {
+  "img": "/data/upload/1/92ce8623-capture_1771360873279_rot270_upload_sim.jpg",
+  "id": 5656,
+  "kp-1": [
+   {
+    "x": 26.654307568189388,
+    "y": 28.579430209468327,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↖︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 58.58356119920751,
+    "y": 29.39349878531361,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↗︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 26.377190370463737,
+    "y": 71.45549770799398,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↙︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 58.68391274210083,
+    "y": 70.70838122956553,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↘︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   }
+  ],
+  "orientation": 1,
+  "source": "92ce8623-capture_1771360873279.jpg",
+  "source_size": [
+   2160,
+   3840
+  ],
+  "rotation": 270,
+  "variant": {
+   "kind": "upload_sim",
+   "scale": 1.0,
+   "pad": [
+    0,
+    0,
+    0
+   ],
+   "content_aspect": 1.7777777777777777,
+   "aspect_ok": true
+  },
+  "annotator": 2,
+  "annotation_id": 480,
+  "created_at": "2026-02-17T23:12:14.169506Z",
+  "updated_at": "2026-02-17T23:12:14.169517Z",
+  "lead_time": 15.879
+ },
+ {
+  "img": "/data/upload/1/1eea0cf2-capture_1771360883914_rot90_upload_sim.jpg",
+  "id": 5691,
+  "kp-1": [
+   {
+    "x": 47.438472960055755,
+    "y": 30.114144505509927,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↖︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 80.80521716850916,
+    "y": 27.98314329038869,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↗︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 48.527123632113714,
+    "y": 71.19575607295367,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↙︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 81.12286407903126,
+    "y": 72.04416204655145,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↘︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   }
+  ],
+  "orientation": 1,
+  "source": "1eea0cf2-capture_1771360883914.jpg",
+  "source_size": [
+   2160,
+   3840
+  ],
+  "rotation": 90,
+  "variant": {
+   "kind": "upload_sim",
+   "scale": 1.0,
+   "pad": [
+    0,
+    0,
+    0
+   ],
+   "content_aspect": 1.7777777777777777,
+   "aspect_ok": true
+  },
+  "annotator": 2,
+  "annotation_id": 477,
+  "created_at": "2026-02-17T23:11:19.200505Z",
+  "updated_at": "2026-02-17T23:11:19.200521Z",
+  "lead_time": 16.161
+ },
+ {
+  "img": "/data/upload/1/1eea0cf2-capture_1771360883914_rot270_upload_sim.jpg",
+  "id": 5698,
+  "kp-1": [
+   {
+    "x": 18.877135920968737,
+    "y": 27.980606777755018,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↖︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 51.47287636788628,
+    "y": 28.8290127513528,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↗︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 19.194782831490834,
+    "y": 72.04162553391778,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↙︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   },
+   {
+    "x": 52.561527039944245,
+    "y": 69.91062431879655,
+    "width": 0.31859816806053365,
+    "keypointlabels": [
+     "↘︎"
+    ],
+    "original_width": 0,
+    "original_height": 0
+   }
+  ],
+  "orientation": 1,
+  "source": "1eea0cf2-capture_1771360883914.jpg",
+  "source_size": [
+   2160,
+   3840
+  ],
+  "rotation": 270,
+  "variant": {
+   "kind": "upload_sim",
+   "scale": 1.0,
+   "pad": [
+    0,
+    0,
+    0
+   ],
+   "content_aspect": 1.7777777777777777,
+   "aspect_ok": true
+  },
+  "annotator": 2,
+  "annotation_id": 477,
+  "created_at": "2026-02-17T23:11:19.200505Z",
+  "updated_at": "2026-02-17T23:11:19.200521Z",
+  "lead_time": 16.161
+ }
+]

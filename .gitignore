@@ -1,5 +1,6 @@
 # ============================================================
-# memo-model-v2 .gitignore
+# memo-model .gitignore
+# 原则: git 管代码/文档/数据划分/标注; 大块头(图片/checkpoint/打包产物)不进 git
 # ============================================================
 
 # --- Python ---
@@ -25,23 +26,30 @@ models/*.ckpt
 **/checkpoint*.pth
 **/checkpoint*.pt
 
-# --- 数据 ---
+# --- 数据（图片不进 git；划分 JSON 与标注 JSON 入 git，见 data/README.md）---
 data/raw/*
 !data/raw/.gitkeep
 data/raw_cropped/*
 !data/raw_cropped/.gitkeep
+data/raw_letterbox/*
+!data/raw_letterbox/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
 data/splits/*
 !data/splits/.gitkeep
+!data/splits/*.json
 *.jpg
 *.jpeg
 *.png
 *.bmp
 
-# --- 标注文件（大文件，不进 git）---
-data/annotations/*.json
-!data/annotations/.gitkeep
+# --- 标注文件（人工标注资产，入 git；图片仍不入）---
+!data/annotations/*.json
+
+# --- archive（旧实验留档：只入代码，产物不入）---
+archive/checkpoints/
+archive/logs/
+archive/eval/
 
 # --- IDE ---
 .vscode/
@@ -78,7 +86,7 @@ evaluation/results-*/
 evaluation/evaluate-images/
 __MACOSX/
 
-# --- 手交接打包产物 (模型/ONNX, 不进 git) ---
+# --- 手交接打包产物 (模型/ONNX, 放 GitHub Releases, 见 docs/RELEASES.md) ---
 dist/
 
 # --- 评估叠图产物 (生成物不进 git) ---
